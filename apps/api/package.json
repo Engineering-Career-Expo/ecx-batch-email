@@ -12,7 +12,7 @@
     "worker": "tsx watch src/services/queue/worker.ts"
   },
   "dependencies": {
-    "@resend/node": "^4.1.2",
+    "resend": "^4.1.2",
     "bullmq": "^5.41.0",
     "csv-parser": "^3.2.0",
     "dotenv": "^16.4.7",
