@@ -1,4 +1,5 @@
 # ECX 7.0 Batch Email Service — Product Requirements Document (PRD)
+# ECX 7.0 Batch Email Service — Product Requirements Document (PRD)
 
 **Version:** 1.1 — Full-Stack & UI Specification Update  
 **Date:** November 9, 2026 (Africa/Lagos)  
