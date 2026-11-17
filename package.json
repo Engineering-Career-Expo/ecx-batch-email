@@ -10,5 +10,8 @@
     "dev:api": "npm --prefix apps/api run dev",
     "dev:web": "npm --prefix apps/web run dev",
     "build": "npm --prefix apps/api run build && npm --prefix apps/web run build"
+  },
+  "dependencies": {
+    "postgres": "^4.1.1"
   }
 }

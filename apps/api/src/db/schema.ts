@@ -1,5 +1,4 @@
-import { pgTable, uuid, text, integer, boolean, timestamp, pgEnum } from 'drizzle-orm/pg-core';
-
+import { pgTable, uuid, text, integer, boolean, timestamp, pgEnum, jsonb } from 'drizzle-orm/pg-core';
 export const userRoleEnum = pgEnum('user_role', ['ADMIN', 'CHAIRPERSON', 'TRACK_LEAD']);
 export const campaignStatusEnum = pgEnum('campaign_status', ['DRAFT', 'SENDING', 'PAUSED', 'PAUSED_ERROR', 'COMPLETED', 'COMPLETED_WITH_ERRORS', 'CANCELLED']);
 export const recipientStatusEnum = pgEnum('recipient_status', ['PENDING', 'SENT', 'DELIVERED', 'BOUNCED', 'COMPLAINED', 'SUPPRESSED', 'FAILED', 'CANCELLED']);
@@ -35,9 +34,6 @@ export const tracks = pgTable('tracks', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-import { pgTable, uuid, text, integer, boolean, timestamp, pgEnum, jsonb } from 'drizzle-orm/pg-core';
-
-// ... (keep your enums, users, and tracks tables above here)
 
 export const templates = pgTable('templates', {
   id: uuid('id').primaryKey().defaultRandom(),

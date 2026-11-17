@@ -12,10 +12,9 @@
     "worker": "tsx watch src/services/queue/worker.ts"
   },
   "dependencies": {
-    "resend": "^4.1.2",
     "bullmq": "^5.41.0",
     "csv-parser": "^3.2.0",
-    "dotenv": "^16.4.7",
+    "dotenv": "^16.6.1",
     "drizzle-orm": "^0.39.3",
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
@@ -24,6 +23,8 @@
     "ioredis": "^5.5.0",
     "multer": "^1.4.5-lts.1",
     "pg": "^8.13.3",
+    "postgres": "^4.1.1",
+    "resend": "^4.1.2",
     "svix": "^1.60.0",
     "zod": "^3.24.2"
   },
