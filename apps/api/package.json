@@ -9,13 +9,17 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
-    "worker": "tsx watch src/services/queue/worker.ts"
+    "worker": "tsx watch src/services/queue/worker.ts",
+    "test:spike": "tsx tests/spikes/phase1-qstash-spike.ts",
+    "test:spike:live": "tsx tests/spikes/phase1-qstash-spike.ts --live",
+    "test:spike:tunnel": "tsx tests/spikes/phase1-qstash-spike.ts --live --only=tunnel",
+    "typecheck:tests": "tsc -p tsconfig.test.json"
   },
   "dependencies": {
-    "resend": "^4.1.2",
+    "@upstash/qstash": "^2.12.2",
     "bullmq": "^5.41.0",
     "csv-parser": "^3.2.0",
-    "dotenv": "^16.4.7",
+    "dotenv": "^16.6.1",
     "drizzle-orm": "^0.39.3",
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
@@ -24,6 +28,8 @@
     "ioredis": "^5.5.0",
     "multer": "^1.4.5-lts.1",
     "pg": "^8.13.3",
+    "postgres": "^4.1.1",
+    "resend": "^4.1.2",
     "svix": "^1.60.0",
     "zod": "^3.24.2"
   },
