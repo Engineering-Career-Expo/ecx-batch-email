@@ -4,6 +4,7 @@ import { env } from "../config/env.js";
 import { API_V1_PREFIX, INTERNAL_JOBS_PREFIX, ROUTES } from "../config/constants.js";
 import { requestContext } from "./middlewares/request-context.js";
 import { internalJobsRouter } from "./routes/internal/index.js";
+import { webhooksRouter } from "./routes/v1/webhooks.js";
 import {
   fallbackErrorHandler,
   internalJobErrorHandler,
@@ -58,7 +59,7 @@ export function createApp(): Express {
   // Registered BEFORE the /api/v1 handler so the more specific prefix wins.
   // ---------------------------------------------------------------------
   app.use(WEBHOOKS_PREFIX, express.raw({ type: "*/*", limit: "1mb" }), captureRawBody);
-  // TODO(unit 5): app.use(WEBHOOKS_PREFIX, svixVerifyMiddleware, webhooksRouter);
+  app.use(WEBHOOKS_PREFIX, webhooksRouter);
   app.use(WEBHOOKS_PREFIX, webhookErrorHandler);
 
   // ---------------------------------------------------------------------

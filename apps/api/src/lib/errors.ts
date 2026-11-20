@@ -207,3 +207,16 @@ export class SignatureRejectedError extends JobError {
     super({ status: 401, code: "UNAUTHORIZED", message, details, expected: true });
   }
 }
+
+/**
+ * Svix signature verification failed, or the headers were absent.
+ *
+ * 400, per DISPATCH_FLOW.md section 8. Svix redelivers on 5xx and treats 4xx
+ * as "do not redeliver", which is right here: an unverifiable payload will not
+ * become verifiable on a second attempt.
+ */
+export class WebhookSignatureError extends PublicError {
+  constructor(message = "Invalid or missing Svix signature", details?: unknown) {
+    super({ status: 400, code: "VALIDATION_FAILED", message, details, expected: true });
+  }
+}

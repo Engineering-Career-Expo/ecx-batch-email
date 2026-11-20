@@ -24,7 +24,17 @@ export const envSchema = z
     QSTASH_NEXT_SIGNING_KEY: z.string().min(1, "QSTASH_NEXT_SIGNING_KEY is required"),
 
     RESEND_API_KEY: z.string().min(1, "RESEND_API_KEY is required"),
-    RESEND_WEBHOOK_SECRET: z.string().min(1, "RESEND_WEBHOOK_SECRET is required"),
+    // Svix secrets are base64, optionally prefixed with "whsec_". The SDK
+    // base64-decodes this when the Webhook is constructed at import time, and
+    // a non-base64 value fails there with "Base64Coder: incorrect characters",
+    // which says nothing about which variable is wrong. Catch it here instead.
+    RESEND_WEBHOOK_SECRET: z
+      .string()
+      .min(1, "RESEND_WEBHOOK_SECRET is required")
+      .refine(
+        (value) => /^[A-Za-z0-9+/]+={0,2}$/.test(value.replace(/^whsec_/, "")),
+        "RESEND_WEBHOOK_SECRET must be base64, optionally prefixed with whsec_ (copy it from the Resend dashboard)"
+      ),
 
     // Signs dashboard bearer tokens. Per-user revocation is users.token_version.
     JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
