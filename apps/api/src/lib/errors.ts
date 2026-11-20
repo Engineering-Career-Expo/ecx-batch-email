@@ -194,3 +194,16 @@ export class NonRetryableError extends JobError {
 export const isAppError = (err: unknown): err is AppError => err instanceof AppError;
 export const isPublicError = (err: unknown): err is PublicError => err instanceof PublicError;
 export const isJobError = (err: unknown): err is JobError => err instanceof JobError;
+
+/**
+ * QStash signature verification failed, or no signature was supplied.
+ *
+ * 401 per DISPATCH_FLOW.md section 3 step 1. QStash will retry a 401, which is
+ * deliberate: a rejection during a signing-key rotation can succeed on the
+ * retry. A forged request is not from QStash, so its retries are irrelevant.
+ */
+export class SignatureRejectedError extends JobError {
+  constructor(message = "Invalid or missing Upstash signature", details?: unknown) {
+    super({ status: 401, code: "UNAUTHORIZED", message, details, expected: true });
+  }
+}

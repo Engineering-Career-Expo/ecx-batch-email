@@ -3,6 +3,7 @@ import cors from "cors";
 import { env } from "../config/env.js";
 import { API_V1_PREFIX, INTERNAL_JOBS_PREFIX, ROUTES } from "../config/constants.js";
 import { requestContext } from "./middlewares/request-context.js";
+import { internalJobsRouter } from "./routes/internal/index.js";
 import {
   fallbackErrorHandler,
   internalJobErrorHandler,
@@ -49,7 +50,7 @@ export function createApp(): Express {
   // later express.json short-circuit instead of re-reading the stream.
   // ---------------------------------------------------------------------
   app.use(INTERNAL_JOBS_PREFIX, express.raw({ type: "*/*", limit: "1mb" }), captureRawBody);
-  // TODO(unit 3): app.use(INTERNAL_JOBS_PREFIX, qstashVerifyMiddleware, internalJobsRouter);
+  app.use(INTERNAL_JOBS_PREFIX, internalJobsRouter);
   app.use(INTERNAL_JOBS_PREFIX, internalJobErrorHandler);
 
   // ---------------------------------------------------------------------
