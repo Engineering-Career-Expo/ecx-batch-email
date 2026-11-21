@@ -25,33 +25,63 @@ export interface RateLimitPolicy {
   windowSeconds: number;
 }
 
+/** The shape @upstash/ratelimit returns; narrowed so it can be stubbed. */
+export interface UpstashLimitResult {
+  success: boolean;
+  limit: number;
+  remaining: number;
+  /** Unix MILLISECONDS when the window resets. */
+  reset: number;
+}
+
+export interface UpstashLimiter {
+  limit(key: string): Promise<UpstashLimitResult>;
+}
+
+/**
+ * Converts an Upstash result into our decision.
+ *
+ * Exported so it can be tested without Redis: this arithmetic is the part that
+ * can be wrong, not the network call. `reset` is unix milliseconds, so dividing
+ * by the wrong factor or letting a past reset through would produce a
+ * Retry-After of 0 or a negative — which a client reads as "retry immediately",
+ * turning a rate limit into a hot loop.
+ */
+export function toDecision(result: UpstashLimitResult, now: number = Date.now()): RateLimitDecision {
+  return {
+    allowed: result.success,
+    limit: result.limit,
+    remaining: result.remaining,
+    resetAt: result.reset,
+    retryAfterSeconds: Math.max(1, Math.ceil((result.reset - now) / 1000)),
+  };
+}
+
 /**
  * Managed Upstash Redis. Correct across instances, which matters because the
  * API is deployed as serverless functions: an in-process counter would be held
  * per instance, so the effective limit becomes N x the configured value.
+ *
+ * `limiter` is injectable so the mapping above can be exercised in tests; in
+ * production it is left undefined and a real Ratelimit is constructed.
  */
-function upstashBackend(policy: RateLimitPolicy): RateLimitBackend {
-  const limiter = new Ratelimit({
-    redis: new Redis({
-      url: env.UPSTASH_REDIS_REST_URL!,
-      token: env.UPSTASH_REDIS_REST_TOKEN!,
-    }),
-    limiter: Ratelimit.slidingWindow(policy.limit, `${policy.windowSeconds} s`),
-    prefix: `ecx:rl:${policy.name}`,
-    analytics: false,
-  });
+export function upstashBackend(policy: RateLimitPolicy, limiter?: UpstashLimiter): RateLimitBackend {
+  const client: UpstashLimiter =
+    limiter ??
+    new Ratelimit({
+      redis: new Redis({
+        url: env.UPSTASH_REDIS_REST_URL!,
+        token: env.UPSTASH_REDIS_REST_TOKEN!,
+      }),
+      limiter: Ratelimit.slidingWindow(policy.limit, `${policy.windowSeconds} s`),
+      prefix: `ecx:rl:${policy.name}`,
+      analytics: false,
+    });
 
   return {
     kind: "upstash",
     async check(key) {
-      const { success, limit, remaining, reset } = await limiter.limit(key);
-      return {
-        allowed: success,
-        limit,
-        remaining,
-        resetAt: reset,
-        retryAfterSeconds: Math.max(1, Math.ceil((reset - Date.now()) / 1000)),
-      };
+      return toDecision(await client.limit(key));
     },
   };
 }
