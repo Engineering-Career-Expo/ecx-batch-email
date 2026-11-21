@@ -154,11 +154,36 @@ export function requireTrackScope(
   };
 }
 
-/** Convenience: role check and track scope in one mount. */
+/**
+ * Convenience: role check and track scope in one mount.
+ *
+ * A track-scoped permission REQUIRES a resolver. Returning the role check
+ * alone for one would fail open: TRACK_LEAD holds campaign:write and
+ * campaign:dispatch in the matrix, so the mount would admit a lead for every
+ * track's campaigns while the rule still claimed to be trackScoped. Nothing at
+ * runtime would say so, so the mistake is made loud at mount time instead —
+ * this throws while the router is being built, not on the request it would
+ * have wrongly allowed.
+ *
+ * A route that genuinely wants the role check on its own (a list endpoint that
+ * filters by track inside its own query, say) mounts requireRole directly,
+ * which states that intent in the route file.
+ */
 export const authorize = (
   permission: Permission,
   resolveTrackId?: (req: Request) => Promise<string | null> | string | null
-): RequestHandler[] =>
-  resolveTrackId
-    ? [requireRole(permission), requireTrackScope(permission, resolveTrackId)]
-    : [requireRole(permission)];
+): RequestHandler[] => {
+  if (resolveTrackId) {
+    return [requireRole(permission), requireTrackScope(permission, resolveTrackId)];
+  }
+
+  if (permissionRule(permission).trackScoped) {
+    throw new Error(
+      `authorize("${permission}") needs a track resolver: the permission is track-scoped, so without ` +
+        `one the scope check would be skipped and a TRACK_LEAD would pass for every track. Pass a ` +
+        `resolver, or mount requireRole("${permission}") if this route is deliberately unscoped.`
+    );
+  }
+
+  return [requireRole(permission)];
+};

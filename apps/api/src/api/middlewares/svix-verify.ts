@@ -37,9 +37,18 @@ export const svixVerifyMiddleware: RequestHandler = (req, _res, next) => {
 
   // express.raw() on this prefix leaves the untouched bytes here. Verifying a
   // re-serialized body would hash different bytes and fail every time.
+  //
+  // express.raw({ type: "*/*" }) parses nothing when a request carries no body
+  // or no Content-Type, so a caller can reach this with rawBody unset. Treated
+  // as a rejected signature (400), not a 500: an empty payload cannot be
+  // verified on a redelivery either, and Svix redelivers on 5xx.
   const rawBody = req.rawBody;
   if (!rawBody) {
-    next(new Error("Raw body missing on a webhook route: express.raw is not mounted before this middleware"));
+    req.log.warn(
+      { svixId: headers["svix-id"], contentType: req.header("content-type") },
+      "Rejected a webhook that carried Svix headers but no raw body"
+    );
+    next(new WebhookSignatureError("Request carried Svix headers but no raw body"));
     return;
   }
 

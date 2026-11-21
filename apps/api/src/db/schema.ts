@@ -186,7 +186,7 @@ export const dispatchChunks = pgTable('dispatch_chunks', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   // Re-planning can never create duplicate chunks for a campaign.
-  campaignChunkUnique: uniqueIndex('dispatch_chunks_campaign_seq_unique').on(t.campaignId, t.chunkIndex),
+  campaignChunkUnique: uniqueIndex('dispatch_chunks_campaign_chunk_index_unique').on(t.campaignId, t.chunkIndex),
   // Watchdog scans and dashboard counts.
   campaignStatusIdx: index('dispatch_chunks_campaign_status_idx').on(t.campaignId, t.status),
   // Efficient discovery of leases that expired while a handler was dying.

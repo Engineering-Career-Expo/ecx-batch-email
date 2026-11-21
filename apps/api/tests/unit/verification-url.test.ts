@@ -38,3 +38,43 @@ describe("verification URL reconstruction", () => {
     expect(buildVerificationUrl(req("/internal/jobs/watchdog"))).not.toContain("//internal");
   });
 });
+
+/**
+ * QStash signs the URL character for character. Re-serialising the query
+ * through URLSearchParams silently rewrites it — `%20` becomes `+`, escapes
+ * are normalised, and the result verifies against nothing. These pin the
+ * surviving parameters as a byte-for-byte copy of what arrived.
+ */
+describe("query string fidelity", () => {
+  it("leaves a percent-encoded space as %20 rather than +", () => {
+    expect(buildVerificationUrl(req("/internal/jobs/watchdog?label=a%20b"))).toBe(
+      `${env.APP_BASE_URL}/internal/jobs/watchdog?label=a%20b`
+    );
+  });
+
+  it("leaves a + as +, rather than re-encoding it as %2B", () => {
+    expect(buildVerificationUrl(req("/internal/jobs/watchdog?label=a+b"))).toBe(
+      `${env.APP_BASE_URL}/internal/jobs/watchdog?label=a+b`
+    );
+  });
+
+  it("preserves parameter order, repeats and bare keys", () => {
+    const query = "b=2&a=1&a=3&flag&upstash-retries=0&c=%C3%A9";
+
+    expect(buildVerificationUrl(req(`/internal/jobs/watchdog?${query}`))).toBe(
+      `${env.APP_BASE_URL}/internal/jobs/watchdog?b=2&a=1&a=3&flag&c=%C3%A9`
+    );
+  });
+
+  it("strips an upstash-* parameter wherever it sits, and only that parameter", () => {
+    expect(buildVerificationUrl(req("/internal/jobs/watchdog?upstash-method=POST&seq=4&upstash-delay=10s"))).toBe(
+      `${env.APP_BASE_URL}/internal/jobs/watchdog?seq=4`
+    );
+  });
+
+  it("keeps a parameter whose name merely contains upstash", () => {
+    expect(buildVerificationUrl(req("/internal/jobs/watchdog?via-upstash-queue=1"))).toBe(
+      `${env.APP_BASE_URL}/internal/jobs/watchdog?via-upstash-queue=1`
+    );
+  });
+});

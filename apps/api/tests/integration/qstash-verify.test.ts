@@ -132,3 +132,40 @@ describe("wiring in the real app", () => {
     expect(res.status).toBe(401);
   });
 });
+
+// express.raw() with a wildcard content type parses nothing when a request has
+// no body, or no Content-Type, so req.rawBody is unset for such a caller. That
+// used to raise a plain Error and come back as 500 — a status QStash RETRIES,
+// turning junk traffic into repeat traffic. An unsigned or malformed request
+// is a 401.
+describe("a signature header with nothing to verify", () => {
+  it("answers 401, not 500, when the request carries no body at all", async () => {
+    const sig = signLikeQStash({ signingKey: env.QSTASH_CURRENT_SIGNING_KEY, url: PROBE_URL, body: BODY });
+
+    const res = await request(app).post(PROBE_PATH).set("Upstash-Signature", sig);
+
+    expect(res.status).toBe(401);
+    expect(res.body.error.code).toBe("UNAUTHORIZED");
+  });
+
+  // An empty body IS verifiable if the signature was issued for an empty
+  // body — only QStash can produce that, so it is accepted. What must not
+  // happen is a 500 when the bytes and the signature disagree.
+  it("answers 401 for an empty body carrying a signature issued for a real one", async () => {
+    const sig = signLikeQStash({ signingKey: env.QSTASH_CURRENT_SIGNING_KEY, url: PROBE_URL, body: BODY });
+
+    const res = await request(app)
+      .post(PROBE_PATH)
+      .set("Content-Type", "application/json")
+      .set("Upstash-Signature", sig)
+      .send("");
+
+    expect(res.status).toBe(401);
+  });
+
+  it("answers 401 for a body-less request with a garbage signature", async () => {
+    const res = await request(app).post(PROBE_PATH).set("Upstash-Signature", "garbage");
+
+    expect(res.status).toBe(401);
+  });
+});

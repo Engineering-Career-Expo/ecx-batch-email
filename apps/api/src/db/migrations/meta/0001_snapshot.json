@@ -400,8 +400,8 @@
         }
       },
       "indexes": {
-        "dispatch_chunks_campaign_seq_unique": {
-          "name": "dispatch_chunks_campaign_seq_unique",
+        "dispatch_chunks_campaign_chunk_index_unique": {
+          "name": "dispatch_chunks_campaign_chunk_index_unique",
           "columns": [
             {
               "expression": "campaign_id",

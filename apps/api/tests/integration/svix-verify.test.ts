@@ -141,3 +141,22 @@ describe("wiring in the real app", () => {
     expect(res.status).not.toBe(401);
   });
 });
+
+// express.raw() with a wildcard content type parses nothing for a request with
+// no body, or no Content-Type, so req.rawBody is unset. That used to raise a
+// plain Error and come back as 500 — the one status Svix REDELIVERS, so junk
+// traffic would be retried. An unverifiable payload is a 400.
+describe("Svix headers with nothing to verify", () => {
+  it("rejects headers with no body as a signature failure, not a 500", async () => {
+    const res = await request(app).post(PROBE_PATH).set(svixHeaders());
+
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe("VALIDATION_FAILED");
+  });
+
+  it("rejects a body sent with no Content-Type, which express.raw leaves unparsed", async () => {
+    const res = await request(app).post(PROBE_PATH).set(svixHeaders()).send(PAYLOAD).set("Content-Type", "");
+
+    expect(res.status).toBe(400);
+  });
+});

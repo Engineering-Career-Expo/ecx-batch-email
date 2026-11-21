@@ -28,6 +28,12 @@ const principals: Record<string, AuthPrincipal> = {
     id: "l-1", email: "lead@ecx.test", fullName: "Lee Lead",
     role: "TRACK_LEAD", trackIds: [TRACK_SOFTWARE], tokenVersion: 3, isActive: true,
   },
+  // A chairperson whose row happens to carry a track list: leftover data from
+  // a promotion, not a restriction. See isWithinTrackScope.
+  chairScoped: {
+    id: "c-2", email: "chair2@ecx.test", fullName: "Cho Chair",
+    role: "CHAIRPERSON", trackIds: [TRACK_SOFTWARE], tokenVersion: 0, isActive: true,
+  },
   deactivated: {
     id: "d-1", email: "gone@ecx.test", fullName: "Dee Parted",
     role: "CHAIRPERSON", trackIds: [], tokenVersion: 0, isActive: false,
@@ -55,6 +61,10 @@ function app(): Express {
     // Stands in for a campaign lookup: ?track=<id>, or absent for an untracked campaign.
     (typeof req.query.track === "string" ? req.query.track : null)
   ), (_req, res) => res.json({ dispatched: true }));
+
+  a.patch("/campaigns/:id", requireAuth, ...authorize("campaign:write", (req) =>
+    (typeof req.query.track === "string" ? req.query.track : null)
+  ), (_req, res) => res.json({ updated: true }));
 
   a.get("/templates", requireAuth, requireRole("template:read"), (_req, res) => res.json({ ok: true }));
 
@@ -185,6 +195,67 @@ describe("requireTrackScope", () => {
     const res = await request(server)
       .post(`/campaigns/1/dispatch?track=${TRACK_ROBOTICS}`)
       .set(auth(await tokenFor("chair")));
+
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("authorize", () => {
+  // The failure this pins: authorize() used to return the role check ALONE
+  // when no resolver was passed, so a TRACK_LEAD — who holds campaign:write
+  // and campaign:dispatch in the matrix — passed for every track's campaigns
+  // while the rule still said trackScoped. Nothing at runtime reported it.
+  it("refuses to mount a track-scoped permission without a resolver", () => {
+    for (const permission of ["campaign:write", "campaign:dispatch", "campaign:control", "upload:create"] as const) {
+      expect(() => authorize(permission)).toThrow(/track-scoped/);
+    }
+  });
+
+  it("mounts an unscoped permission without a resolver, because there is nothing to scope", () => {
+    expect(() => authorize("suppression:read")).not.toThrow();
+    expect(() => authorize("template:read")).not.toThrow();
+    expect(() => authorize("admin:killswitch")).not.toThrow();
+  });
+
+  it("gives a TRACK_LEAD 403 on a campaign in another track, through authorize", async () => {
+    const own = await request(server)
+      .patch(`/campaigns/1?track=${TRACK_SOFTWARE}`)
+      .set(auth(await tokenFor("lead")));
+    expect(own.status).toBe(200);
+
+    const other = await request(server)
+      .patch(`/campaigns/1?track=${TRACK_ROBOTICS}`)
+      .set(auth(await tokenFor("lead")));
+
+    expect(other.status).toBe(403);
+    expect(other.body.error.code).toBe("FORBIDDEN");
+  });
+
+  it("gives a TRACK_LEAD 403 on a campaign in another track for every track-scoped campaign permission", async () => {
+    const dispatched = await request(server)
+      .post(`/campaigns/1/dispatch?track=${TRACK_ROBOTICS}`)
+      .set(auth(await tokenFor("lead")));
+
+    expect(dispatched.status).toBe(403);
+  });
+});
+
+describe("track scope on ADMIN and CHAIRPERSON", () => {
+  // DATABASE_SCHEMA.md s3.1 ("empty on CHAIRPERSON/ADMIN means all tracks")
+  // read strictly only says what an EMPTY list means. The decision recorded
+  // here is that those two roles are never track-limited at all, so a
+  // populated list is leftover data rather than a policy. If that ever
+  // changes, this is the test to change.
+  it("ignores a populated track list on a chairperson, who covers every track", async () => {
+    const res = await request(server)
+      .patch(`/campaigns/1?track=${TRACK_ROBOTICS}`)
+      .set(auth(await tokenFor("chairScoped")));
+
+    expect(res.status).toBe(200);
+  });
+
+  it("lets a chairperson with a populated track list act on an untracked campaign too", async () => {
+    const res = await request(server).post("/campaigns/1/dispatch").set(auth(await tokenFor("chairScoped")));
 
     expect(res.status).toBe(200);
   });

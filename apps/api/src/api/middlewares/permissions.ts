@@ -1,23 +1,17 @@
 import type { UserRole } from "../../types/auth.js";
 
 /**
- * The authorization matrix, as data.
+ * The authorization matrix, as data: one lookup instead of `role ===` checks
+ * spread across route files. Routes declare a permission, never a role.
  *
- * Every rule lives here, so the answer to "who can cancel a campaign?" is one
- * lookup rather than a grep for `role ===` across seven route files. Route
- * files declare the permission they need; none of them know about roles.
- *
- * The docs state only three rules (DATABASE_SCHEMA.md s2): "only ADMIN may
- * remove suppression rows and use admin controls; CHAIRPERSON sends across
- * tracks; TRACK_LEAD only for assigned tracks." Everything else below is a
- * reasonable reading of those, and is the thing to review with the team.
+ * The docs fix three rules (DATABASE_SCHEMA.md s2) — only ADMIN removes
+ * suppression rows and uses admin controls, CHAIRPERSON sends across tracks,
+ * TRACK_LEAD only for assigned tracks. The rest below reads across those, and
+ * is the part to review with the team.
  */
 export interface PermissionRule {
   readonly roles: readonly UserRole[];
-  /**
-   * When true, passing the role check is not enough: the acting user must also
-   * be in scope for the resource's track. See requireTrackScope.
-   */
+  /** Role check alone is not enough; the resource's track must be in scope. */
   readonly trackScoped: boolean;
 }
 
@@ -31,19 +25,16 @@ export const PERMISSIONS = {
   "upload:create": { roles: ["ADMIN", "CHAIRPERSON", "TRACK_LEAD"], trackScoped: true },
 
   "template:read": { roles: ["ADMIN", "CHAIRPERSON", "TRACK_LEAD"], trackScoped: false },
-  // Track-scoped: a lead may edit their own track's templates, not the shared
-  // master ones (templates.track_id NULL = generic, so scope denies leads).
+  // A lead may edit their own track's templates, not the shared master ones
+  // (templates.track_id NULL = generic, so scope denies leads).
   "template:write": { roles: ["ADMIN", "CHAIRPERSON", "TRACK_LEAD"], trackScoped: true },
 
-  // The suppression list is global: an address suppressed for one track must
-  // not be emailed by another, so every role can read it.
+  // Global list: an address suppressed for one track must not be mailed by
+  // another, so every role reads it. Adding only ever STOPS mail.
   "suppression:read": { roles: ["ADMIN", "CHAIRPERSON", "TRACK_LEAD"], trackScoped: false },
-  // Adding only ever STOPS mail, so it is safe in any hand. Removing re-enables
-  // mail to someone who bounced or opted out, which is why that one is ADMIN.
   "suppression:create": { roles: ["ADMIN", "CHAIRPERSON", "TRACK_LEAD"], trackScoped: false },
-  // "only ADMIN may remove suppression rows" — removal re-enables mail to
-  // someone who bounced, complained or opted out, so it is the most
-  // consequential action in the system.
+  // Removal re-enables mail to someone who bounced, complained or opted out:
+  // the most consequential action here, so ADMIN only (DATABASE_SCHEMA.md s2).
   "suppression:remove": { roles: ["ADMIN"], trackScoped: false },
 
   // "...and use admin controls", e.g. pausing the resend-global flow key.
@@ -58,16 +49,15 @@ export const roleHasPermission = (role: UserRole, permission: Permission): boole
   (PERMISSIONS[permission].roles as readonly UserRole[]).includes(role);
 
 /**
- * Track scope.
+ * Track scope. ADMIN and CHAIRPERSON are never track-limited, whatever
+ * track_ids holds: it is read for TRACK_LEAD only (DATABASE_SCHEMA.md s3.1,
+ * "empty on CHAIRPERSON/ADMIN means all tracks"; s2, "CHAIRPERSON sends across
+ * tracks"). A populated list on an admin is leftover data from a promotion,
+ * not a restriction. Pinned in tests/integration/auth.test.ts.
  *
- * An empty users.track_ids on ADMIN/CHAIRPERSON means "all tracks"
- * (DATABASE_SCHEMA.md s3.1), so they are never track-limited. A TRACK_LEAD is
- * limited to their assigned tracks.
- *
- * campaigns.track_id is nullable (ON DELETE SET NULL), and a campaign with no
- * track is cross-cutting: a TRACK_LEAD has no claim to it, while
- * ADMIN/CHAIRPERSON do. Defaulting the other way would let any track lead act
- * on every untracked campaign.
+ * An untracked campaign (campaigns.track_id is nullable, ON DELETE SET NULL)
+ * is cross-cutting: denied to a lead, allowed to ADMIN/CHAIRPERSON. The other
+ * default would hand every untracked campaign to every lead.
  */
 export function isWithinTrackScope(
   user: { role: UserRole; trackIds: string[] },
