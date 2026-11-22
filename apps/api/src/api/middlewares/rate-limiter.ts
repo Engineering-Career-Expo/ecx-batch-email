@@ -11,6 +11,14 @@ export interface RateLimiterOptions extends RateLimitPolicy {
   keyBy: (req: Request) => string | null;
   /** Injectable for tests; defaults to Upstash, or memory when unconfigured. */
   backend?: RateLimitBackend;
+  /**
+   * What to do when the BACKEND fails — an Upstash outage or a network error —
+   * which is not the same as the caller being over the limit. Default false:
+   * the error surfaces and the route fails closed. True logs at error and lets
+   * the request through, for routes where losing the limiter is cheaper than
+   * losing the route.
+   */
+  failOpen?: boolean;
 }
 
 /** Normalises an IP so IPv6 and IPv4-mapped forms share one bucket. */
@@ -28,7 +36,23 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
 
     backend
       .check(`${options.name}:${key}`)
+      .catch((err: unknown) => {
+        // Backend down, not caller over limit. Failing closed here would turn an
+        // Upstash outage into a 500 on the route.
+        if (!options.failOpen) throw err;
+        req.log.error(
+          { err, limiter: options.name },
+          "Rate limiter backend failed; allowing the request through (failOpen)"
+        );
+        return null;
+      })
       .then((decision) => {
+        // Failed open above: no decision, no headers, no limiting.
+        if (decision === null) {
+          next();
+          return;
+        }
+
         res.setHeader("X-RateLimit-Limit", String(decision.limit));
         res.setHeader("X-RateLimit-Remaining", String(decision.remaining));
         res.setHeader("X-RateLimit-Reset", String(Math.ceil(decision.resetAt / 1000)));
@@ -107,10 +131,22 @@ export const loginRateLimiter: RequestHandler[] = [loginEmailIpRateLimiter, logi
  * One dispatch publishes a QStash message per chunk — hundreds for a large
  * campaign — so an accidental double-click or a retry loop is expensive in a
  * way ordinary reads are not. Keyed per user, since this route is behind auth.
+ *
+ * failOpen: a Redis outage must not block a broadcast. The real guard against
+ * a double dispatch is the DRAFT-state precondition in the route, not this
+ * counter, so letting requests through while the backend is down costs little.
+ * The login buckets deliberately do NOT set it: they exist to stop brute force,
+ * and failing open would quietly remove that during an outage, so a loud 500 on
+ * login is the better failure.
  */
-export const dispatchRateLimiter = createRateLimiter({
+export const DISPATCH_POLICY = {
   name: "dispatch",
   limit: 5,
   windowSeconds: 60,
+  failOpen: true,
+} as const;
+
+export const dispatchRateLimiter = createRateLimiter({
+  ...DISPATCH_POLICY,
   keyBy: (req) => req.user?.id ?? clientIp(req),
 });

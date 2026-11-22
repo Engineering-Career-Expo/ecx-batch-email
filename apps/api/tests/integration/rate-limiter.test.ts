@@ -2,6 +2,7 @@ import express, { type Express, type Request } from "express";
 import { describe, expect, it } from "vitest";
 import request from "supertest";
 import {
+  DISPATCH_POLICY,
   LOGIN_POLICIES,
   createRateLimiter,
   loginEmailIpKey,
@@ -9,7 +10,7 @@ import {
 } from "../../src/api/middlewares/rate-limiter.js";
 import { publicErrorHandler } from "../../src/api/middlewares/errors/index.js";
 import { requestContext } from "../../src/api/middlewares/request-context.js";
-import { memoryBackend } from "../../src/lib/rate-limit-backend.js";
+import { type RateLimitBackend, memoryBackend } from "../../src/lib/rate-limit-backend.js";
 
 /**
  * Each app gets its own memory backend so suites cannot bleed counts into one
@@ -183,5 +184,72 @@ describe("login throttling", () => {
     expect(LOGIN_POLICIES.email.windowSeconds).toBeGreaterThan(LOGIN_POLICIES.emailAndIp.windowSeconds);
     // Separate namespaces, or the two would share one bucket.
     expect(LOGIN_POLICIES.email.name).not.toBe(LOGIN_POLICIES.emailAndIp.name);
+  });
+});
+
+// Stands in for an Upstash outage: the backend itself fails, which is a
+// different thing from the caller being over the limit.
+const brokenBackend = (): RateLimitBackend => ({
+  kind: "memory",
+  check: async () => {
+    throw new Error("redis unreachable");
+  },
+});
+
+function appWithBackend(backend: RateLimitBackend, failOpen?: boolean, limit = 1): Express {
+  const policy = { name: `t-fail-${Math.random()}`, limit, windowSeconds: 60 };
+  const app = express();
+  app.use(requestContext);
+  app.use(express.json());
+  app.post("/go", createRateLimiter({ ...policy, keyBy: () => "one-bucket", backend, failOpen }), (_req, res) =>
+    res.json({ ok: true })
+  );
+  app.use(publicErrorHandler);
+  return app;
+}
+
+describe("backend failure", () => {
+  it("fails closed by default, so a broken limiter is loud rather than silent", async () => {
+    const res = await request(appWithBackend(brokenBackend())).post("/go").send({});
+
+    expect(res.status).toBe(500);
+  });
+
+  // Divine's request: an Upstash outage must not block a broadcast.
+  it("lets the request through when failOpen is set", async () => {
+    const app = appWithBackend(brokenBackend(), true);
+
+    for (let i = 0; i < 3; i++) {
+      expect((await request(app).post("/go").send({})).status).toBe(200);
+    }
+  });
+
+  // The fail-open catch sits on the backend call, not around the whole chain,
+  // so it must not swallow the 429 the limiter itself raises.
+  it("still enforces the limit with failOpen set and a working backend", async () => {
+    const policy = { name: `t-open-${Math.random()}`, limit: 2, windowSeconds: 60 };
+    const app = express();
+    app.use(requestContext);
+    app.use(express.json());
+    app.post(
+      "/go",
+      createRateLimiter({ ...policy, keyBy: () => "one-bucket", backend: memoryBackend(policy), failOpen: true }),
+      (_req, res) => res.json({ ok: true })
+    );
+    app.use(publicErrorHandler);
+
+    for (let i = 0; i < 2; i++) {
+      expect((await request(app).post("/go").send({})).status).toBe(200);
+    }
+    const blocked = await request(app).post("/go").send({});
+
+    expect(blocked.status).toBe(429);
+    expect(blocked.body.error.code).toBe("RATE_LIMITED");
+  });
+
+  it("ships failOpen on dispatch only, never on the login buckets", () => {
+    expect(DISPATCH_POLICY.failOpen).toBe(true);
+    expect(LOGIN_POLICIES.emailAndIp).not.toHaveProperty("failOpen");
+    expect(LOGIN_POLICIES.email).not.toHaveProperty("failOpen");
   });
 });
