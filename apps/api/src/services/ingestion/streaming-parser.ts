@@ -55,6 +55,7 @@ function processRawRecord(
   rawRecord: Record<string, unknown>,
   validRows: ParsedRecipientRow[],
   invalidRows: InvalidRecipientRow[],
+  seenEmails: Set<string>,
 ): void {
   const normalizedRecord: Record<string, string> = {};
 
@@ -87,6 +88,17 @@ function processRawRecord(
     return;
   }
 
+  const dedupeKey = sanitized.normalizedEmail.toLowerCase();
+  if (seenEmails.has(dedupeKey)) {
+    invalidRows.push({
+      rowNumber,
+      rawEmail: sanitized.rawEmail,
+      reason: 'DUPLICATE_EMAIL',
+    });
+    return;
+  }
+
+  seenEmails.add(dedupeKey);
   validRows.push({
     rowNumber,
     email: sanitized.normalizedEmail,
@@ -112,14 +124,19 @@ function createByteCappedStream(source: NodeJS.ReadableStream | Buffer, maxBytes
     bytesRead += buf.length;
 
     if (bytesRead > maxBytes) {
-      capped.destroy(new UploadSizeExceededError(maxBytes));
+      const sizeErr = new UploadSizeExceededError(maxBytes);
+      if (!capped.destroyed) {
+        capped.destroy(sizeErr);
+      }
       if ('destroy' in inputStream && typeof inputStream.destroy === 'function') {
         inputStream.destroy();
       }
       return;
     }
 
-    capped.push(buf);
+    if (!capped.destroyed) {
+      capped.push(buf);
+    }
   });
 
   inputStream.on('end', () => {
@@ -147,6 +164,7 @@ export async function parseCsvStream(
   const { stream, getBytesRead } = createByteCappedStream(source, maxBytes);
   const validRows: ParsedRecipientRow[] = [];
   const invalidRows: InvalidRecipientRow[] = [];
+  const seenEmails = new Set<string>();
   let rowNumber = 1;
 
   return new Promise((resolve, reject) => {
@@ -167,7 +185,7 @@ export async function parseCsvStream(
 
     parser.on('data', (row: Record<string, string>) => {
       rowNumber += 1;
-      processRawRecord(rowNumber, row, validRows, invalidRows);
+      processRawRecord(rowNumber, row, validRows, invalidRows, seenEmails);
     });
 
     parser.on('end', () => {
@@ -193,48 +211,90 @@ export async function parseXlsxStream(
   const { stream, getBytesRead } = createByteCappedStream(source, maxBytes);
   const validRows: ParsedRecipientRow[] = [];
   const invalidRows: InvalidRecipientRow[] = [];
+  const seenEmails = new Set<string>();
 
-  const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader(stream as unknown as Readable, {
-    worksheets: 'emit',
-    entries: 'emit',
+  return new Promise<StreamingParseResult>((resolve, reject) => {
+    let settled = false;
+    let streamError: unknown = null;
+
+    const fail = (err: unknown) => {
+      if (!streamError) {
+        streamError = err;
+      }
+      if (!stream.destroyed) {
+        stream.destroy();
+      }
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
+
+    stream.on('error', fail);
+
+    void (async () => {
+      try {
+        const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader(stream as unknown as Readable, {
+          worksheets: 'emit',
+          entries: 'emit',
+        });
+
+        let headers: string[] = [];
+        let totalRowsRead = 0;
+
+        for await (const worksheet of workbookReader) {
+          for await (const row of worksheet) {
+            if (streamError) {
+              fail(streamError);
+              return;
+            }
+
+            const rowValues = Array.isArray(row.values) ? row.values.slice(1) : [];
+
+            if (row.number === 1) {
+              headers = rowValues.map((val) =>
+                normalizeHeaderKey(val === null || val === undefined ? '' : String(val)),
+              );
+              continue;
+            }
+
+            if (headers.length === 0) continue;
+
+            totalRowsRead += 1;
+            const record: Record<string, unknown> = {};
+            for (let i = 0; i < headers.length; i += 1) {
+              const key = headers[i];
+              if (!key) continue;
+              const cellVal = rowValues[i];
+              record[key] =
+                cellVal && typeof cellVal === 'object' && 'text' in cellVal
+                  ? (cellVal as { text?: string }).text ?? ''
+                  : cellVal;
+            }
+
+            processRawRecord(row.number, record, validRows, invalidRows, seenEmails);
+          }
+          // Only parse the first worksheet in batch recipient uploads
+          break;
+        }
+
+        if (streamError) {
+          fail(streamError);
+          return;
+        }
+
+        if (!settled) {
+          settled = true;
+          resolve({
+            validRows,
+            invalidRows,
+            totalRowsRead,
+            bytesRead: getBytesRead(),
+          });
+        }
+      } catch (err) {
+        fail(err ?? streamError);
+      }
+    })();
   });
-
-  let headers: string[] = [];
-  let totalRowsRead = 0;
-
-  for await (const worksheet of workbookReader) {
-    for await (const row of worksheet) {
-      const rowValues = Array.isArray(row.values) ? row.values.slice(1) : [];
-
-      if (row.number === 1) {
-        headers = rowValues.map((val) => normalizeHeaderKey(val === null || val === undefined ? '' : String(val)));
-        continue;
-      }
-
-      if (headers.length === 0) continue;
-
-      totalRowsRead += 1;
-      const record: Record<string, unknown> = {};
-      for (let i = 0; i < headers.length; i += 1) {
-        const key = headers[i];
-        if (!key) continue;
-        const cellVal = rowValues[i];
-        record[key] =
-          cellVal && typeof cellVal === 'object' && 'text' in cellVal
-            ? (cellVal as { text?: string }).text ?? ''
-            : cellVal;
-      }
-
-      processRawRecord(row.number, record, validRows, invalidRows);
-    }
-    // Only parse the first worksheet in batch recipient uploads
-    break;
-  }
-
-  return {
-    validRows,
-    invalidRows,
-    totalRowsRead,
-    bytesRead: getBytesRead(),
-  };
 }

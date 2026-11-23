@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db as defaultDb } from '../../db/index.js';
 import { campaignRecipients, dispatchChunks, suppressionList } from '../../db/schema.js';
 
@@ -26,6 +26,7 @@ export async function freezeSendSet(
         id: dispatchChunks.id,
         campaignId: dispatchChunks.campaignId,
         recipientIds: dispatchChunks.recipientIds,
+        sendSet: dispatchChunks.sendSet,
       })
       .from(dispatchChunks)
       .where(eq(dispatchChunks.id, chunkId));
@@ -34,7 +35,60 @@ export async function freezeSendSet(
       throw new Error(`Dispatch chunk not found: ${chunkId}`);
     }
 
+    // Idempotency layer 4: if send_set is already frozen, return it without recomputing
+    if (chunk.sendSet !== null && chunk.sendSet !== undefined) {
+      if (chunk.sendSet.length === 0) {
+        return {
+          chunkId: chunk.id,
+          campaignId: chunk.campaignId,
+          eligibleRecipients: [],
+          suppressedRecipientIds: [],
+        };
+      }
+
+      const frozenRows = await tx
+        .select({
+          id: campaignRecipients.id,
+          email: campaignRecipients.email,
+          recipientName: campaignRecipients.recipientName,
+          mergeData: campaignRecipients.mergeData,
+        })
+        .from(campaignRecipients)
+        .where(
+          and(
+            eq(campaignRecipients.campaignId, chunk.campaignId),
+            sql`${campaignRecipients.id} = ANY(${chunk.sendSet}::uuid[])`,
+          ),
+        );
+
+      const frozenById = new Map(frozenRows.map((r) => [r.id, r]));
+      const eligibleRecipients: FrozenRecipient[] = [];
+      for (const id of chunk.sendSet) {
+        const row = frozenById.get(id);
+        if (row) {
+          eligibleRecipients.push({
+            id: row.id,
+            email: row.email,
+            recipientName: row.recipientName,
+            mergeData: row.mergeData,
+          });
+        }
+      }
+
+      return {
+        chunkId: chunk.id,
+        campaignId: chunk.campaignId,
+        eligibleRecipients,
+        suppressedRecipientIds: [],
+      };
+    }
+
     if (chunk.recipientIds.length === 0) {
+      await tx
+        .update(dispatchChunks)
+        .set({ sendSet: [], updatedAt: new Date() })
+        .where(eq(dispatchChunks.id, chunk.id));
+
       return {
         chunkId: chunk.id,
         campaignId: chunk.campaignId,
@@ -55,7 +109,7 @@ export async function freezeSendSet(
       .where(
         and(
           eq(campaignRecipients.campaignId, chunk.campaignId),
-          inArray(campaignRecipients.id, chunk.recipientIds),
+          sql`${campaignRecipients.id} = ANY(${chunk.recipientIds}::uuid[])`,
         ),
       );
 
@@ -65,7 +119,10 @@ export async function freezeSendSet(
       .map((id) => recipientById.get(id))
       .filter((r): r is NonNullable<typeof r> => Boolean(r));
 
-    const emailsToCheck = Array.from(new Set(orderedRecipients.map((r) => r.email.toLowerCase())));
+    // Only evaluate PENDING recipients; never touch SENT, BOUNCED, etc.
+    const pendingRecipients = orderedRecipients.filter((r) => r.status === 'PENDING');
+
+    const emailsToCheck = Array.from(new Set(pendingRecipients.map((r) => r.email.toLowerCase())));
     const suppressedRows =
       emailsToCheck.length > 0
         ? await tx
@@ -73,8 +130,8 @@ export async function freezeSendSet(
             .from(suppressionList)
             .where(
               and(
-                inArray(sql`lower(${suppressionList.email})`, emailsToCheck),
-                sql`${suppressionList}.removed_at is null`,
+                sql`lower(${suppressionList.email}) = ANY(${emailsToCheck}::text[])`,
+                isNull(suppressionList.removedAt),
               ),
             )
         : [];
@@ -83,10 +140,10 @@ export async function freezeSendSet(
     const suppressedRecipientIds: string[] = [];
     const eligibleRecipients: FrozenRecipient[] = [];
 
-    for (const recipient of orderedRecipients) {
+    for (const recipient of pendingRecipients) {
       if (suppressedEmails.has(recipient.email.toLowerCase())) {
         suppressedRecipientIds.push(recipient.id);
-      } else if (recipient.status === 'PENDING') {
+      } else {
         eligibleRecipients.push({
           id: recipient.id,
           email: recipient.email,
@@ -103,8 +160,23 @@ export async function freezeSendSet(
           status: 'SUPPRESSED',
           errorCode: 'SUPPRESSED_AT_SEND',
         })
-        .where(inArray(campaignRecipients.id, suppressedRecipientIds));
+        .where(
+          and(
+            eq(campaignRecipients.campaignId, chunk.campaignId),
+            eq(campaignRecipients.status, 'PENDING'),
+            sql`${campaignRecipients.id} = ANY(${suppressedRecipientIds}::uuid[])`,
+          ),
+        );
     }
+
+    const frozenSendSetIds = eligibleRecipients.map((r) => r.id);
+    await tx
+      .update(dispatchChunks)
+      .set({
+        sendSet: frozenSendSetIds,
+        updatedAt: new Date(),
+      })
+      .where(eq(dispatchChunks.id, chunk.id));
 
     return {
       chunkId: chunk.id,

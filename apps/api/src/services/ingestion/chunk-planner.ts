@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { db as defaultDb } from '../../db/index.js';
-import { campaignRecipients, dispatchChunks, suppressionList } from '../../db/schema.js';
+import { campaigns, campaignRecipients, dispatchChunks, suppressionList } from '../../db/schema.js';
 
 export const CHUNK_SIZE = 100;
 
@@ -22,7 +22,44 @@ export async function planCampaignChunks(
   chunkSize: number = CHUNK_SIZE,
   database = defaultDb,
 ): Promise<PlanChunksResult> {
+  if (!Number.isInteger(chunkSize) || chunkSize < 1 || chunkSize > 100) {
+    throw new Error(`Invalid chunkSize ${chunkSize}: must be an integer between 1 and 100`);
+  }
+
   return database.transaction(async (tx) => {
+    // Lock campaign row and require DRAFT status
+    const [campaign] = await tx
+      .select({
+        id: campaigns.id,
+        status: campaigns.status,
+      })
+      .from(campaigns)
+      .where(eq(campaigns.id, campaignId))
+      .for('update');
+
+    if (!campaign) {
+      throw new Error(`Campaign not found: ${campaignId}`);
+    }
+
+    if (campaign.status !== 'DRAFT') {
+      throw new Error(`Cannot plan chunks for campaign ${campaignId} in status ${campaign.status}; expected DRAFT`);
+    }
+
+    // Collect recipient IDs already present in existing chunks so they are never re-planned
+    const existingChunks = await tx
+      .select({
+        recipientIds: dispatchChunks.recipientIds,
+      })
+      .from(dispatchChunks)
+      .where(eq(dispatchChunks.campaignId, campaignId));
+
+    const alreadyChunkedIds = new Set<string>();
+    for (const chunk of existingChunks) {
+      for (const recipientId of chunk.recipientIds) {
+        alreadyChunkedIds.add(recipientId);
+      }
+    }
+
     const pendingRows = await tx
       .select({
         id: campaignRecipients.id,
@@ -35,9 +72,11 @@ export async function planCampaignChunks(
           eq(campaignRecipients.status, 'PENDING'),
         ),
       )
-      .orderBy(asc(campaignRecipients.createdAt), asc(campaignRecipients.id));
+      .orderBy(asc(campaignRecipients.position));
 
-    if (pendingRows.length === 0) {
+    const unchunkedPendingRows = pendingRows.filter((row) => !alreadyChunkedIds.has(row.id));
+
+    if (unchunkedPendingRows.length === 0) {
       return {
         campaignId,
         chunkCount: 0,
@@ -47,14 +86,14 @@ export async function planCampaignChunks(
       };
     }
 
-    const candidateEmails = Array.from(new Set(pendingRows.map((r) => r.email.toLowerCase())));
+    const candidateEmails = Array.from(new Set(unchunkedPendingRows.map((r) => r.email.toLowerCase())));
     const suppressedRows = await tx
       .select({ email: suppressionList.email })
       .from(suppressionList)
       .where(
         and(
-          inArray(sql`lower(${suppressionList.email})`, candidateEmails),
-          sql`${suppressionList}.removed_at is null`,
+          sql`lower(${suppressionList.email}) = ANY(${candidateEmails}::text[])`,
+          isNull(suppressionList.removedAt),
         ),
       );
 
@@ -62,7 +101,7 @@ export async function planCampaignChunks(
     const suppressedIds: string[] = [];
     const activeRecipientIds: string[] = [];
 
-    for (const row of pendingRows) {
+    for (const row of unchunkedPendingRows) {
       if (suppressedSet.has(row.email.toLowerCase())) {
         suppressedIds.push(row.id);
       } else {
@@ -77,7 +116,13 @@ export async function planCampaignChunks(
           status: 'SUPPRESSED',
           errorCode: 'SUPPRESSED_AT_PLANNING',
         })
-        .where(inArray(campaignRecipients.id, suppressedIds));
+        .where(
+          and(
+            eq(campaignRecipients.campaignId, campaignId),
+            eq(campaignRecipients.status, 'PENDING'),
+            sql`${campaignRecipients.id} = ANY(${suppressedIds}::uuid[])`,
+          ),
+        );
     }
 
     if (activeRecipientIds.length === 0) {

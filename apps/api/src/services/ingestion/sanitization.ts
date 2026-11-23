@@ -1,4 +1,7 @@
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const FORBIDDEN_EMAIL_CHARS_REGEX = /[<>()[\],;:"\\\s]/;
+const LOCAL_PART_ATOM_REGEX = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/;
+const DOMAIN_LABEL_REGEX = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+const TLD_REGEX = /^[a-z]{2,}$/;
 
 export interface SanitizedEmailResult {
   rawEmail: string;
@@ -31,8 +34,7 @@ export function sanitizeAndValidateEmail(rawInput: string | null | undefined): S
 
   const normalizedEmail = rawEmail.toLowerCase();
 
-  // Reject consecutive dots before structural check
-  if (normalizedEmail.includes('..') || !EMAIL_REGEX.test(normalizedEmail)) {
+  if (FORBIDDEN_EMAIL_CHARS_REGEX.test(normalizedEmail) || normalizedEmail.includes('..')) {
     return {
       rawEmail,
       normalizedEmail,
@@ -41,15 +43,73 @@ export function sanitizeAndValidateEmail(rawInput: string | null | undefined): S
     };
   }
 
-  const [localPart, domainPart] = normalizedEmail.split('@');
-  // RFC 5321 max local-part length is 64 octets
-  if (!localPart || !domainPart || localPart.length > 64) {
+  const parts = normalizedEmail.split('@');
+  if (parts.length !== 2) {
     return {
       rawEmail,
       normalizedEmail,
       isValid: false,
       reason: 'INVALID_FORMAT',
     };
+  }
+
+  const [localPart, domainPart] = parts;
+
+  // RFC 5321 max local-part length is 64 octets; reject leading/trailing dots
+  if (
+    !localPart ||
+    localPart.length > 64 ||
+    localPart.startsWith('.') ||
+    localPart.endsWith('.') ||
+    !LOCAL_PART_ATOM_REGEX.test(localPart)
+  ) {
+    return {
+      rawEmail,
+      normalizedEmail,
+      isValid: false,
+      reason: 'INVALID_FORMAT',
+    };
+  }
+
+  // Domain must not start/end with dot, must have >= 2 labels, and TLD must be 2+ chars
+  if (!domainPart || domainPart.length > 253 || domainPart.startsWith('.') || domainPart.endsWith('.')) {
+    return {
+      rawEmail,
+      normalizedEmail,
+      isValid: false,
+      reason: 'INVALID_FORMAT',
+    };
+  }
+
+  const domainLabels = domainPart.split('.');
+  if (domainLabels.length < 2) {
+    return {
+      rawEmail,
+      normalizedEmail,
+      isValid: false,
+      reason: 'INVALID_FORMAT',
+    };
+  }
+
+  const tld = domainLabels[domainLabels.length - 1];
+  if (!tld || !TLD_REGEX.test(tld)) {
+    return {
+      rawEmail,
+      normalizedEmail,
+      isValid: false,
+      reason: 'INVALID_FORMAT',
+    };
+  }
+
+  for (const label of domainLabels) {
+    if (!DOMAIN_LABEL_REGEX.test(label)) {
+      return {
+        rawEmail,
+        normalizedEmail,
+        isValid: false,
+        reason: 'INVALID_FORMAT',
+      };
+    }
   }
 
   return {
