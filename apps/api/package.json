@@ -17,7 +17,8 @@
     "db:migrate": "drizzle-kit migrate",
     "test": "vitest run",
     "test:watch": "vitest",
-    "smoke": "tsx scripts/smoke.ts"
+    "smoke": "tsx scripts/smoke.ts",
+    "preview:templates": "tsx scripts/preview-templates.ts"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
