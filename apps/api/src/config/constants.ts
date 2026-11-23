@@ -42,19 +42,68 @@ export const LEASE_CONFIG = {
   WATCHDOG_DELAY_MINUTES: 5,
 } as const;
 
-// HTTP Status Codes specific to ECX Dispatch Pipeline
+// ---------------------------------------------------------------------------
+// HTTP responses the internal job handlers return TO QStash.
+// Source of truth: docs/DISPATCH_FLOW.md section 3 step 10, and PRD v2 section 3.3.
+// ---------------------------------------------------------------------------
 export const DISPATCH_STATUS_CODES = {
+  /** Chunk committed. Stops retries as a success. */
   SUCCESS: 200,
-  CAMPAIGN_PAUSED_OR_CANCELLED: 489,
+
+  /**
+   * Campaign is PAUSED / PAUSED_ERROR / CANCELLED: mark the chunk HELD or
+   * CANCELLED and acknowledge with 200. Returning 200 *consumes* the QStash
+   * message, which is what prevents a retry storm across every queued chunk.
+   * Resume re-publishes HELD chunks under a new epoch.
+   *
+   * NOTE: this replaces the former `CAMPAIGN_PAUSED_OR_CANCELLED: 489`, which
+   * contradicted DISPATCH_FLOW.md section 3 step 3. A 489 here would have
+   * burned the message as a hard failure instead of allowing Resume.
+   */
+  PAUSED_OR_CANCELLED_ACK: 200,
+
+  /** Another invocation holds the lease. Retryable; send `Retry-After`. */
   CONCURRENT_LEASE_HELD: 503,
+
+  /** Resend 429. Retryable; forward Resend's `Retry-After` when present. */
   RATE_LIMITED: 429,
+
+  /** Network error / Resend 5xx. Retryable with QStash backoff. */
+  PROVIDER_UNAVAILABLE: 503,
+
+  /**
+   * Permanently non-retryable: Resend 409 idempotency conflict, or a bisection
+   * that exhausted its depth or time budget. MUST be sent together with
+   * NON_RETRYABLE_HEADER or QStash will keep retrying anyway.
+   */
+  NON_RETRYABLE: 489,
 } as const;
+
+/**
+ * Header that makes a 489 actually stop QStash retries.
+ * Verified in tests/spikes/phase1-qstash-spike.ts: 489 + this header produced
+ * exactly one attempt and fired the failure callback.
+ */
+export const NON_RETRYABLE_HEADER = "Upstash-NonRetryable-Error";
+
+// ---------------------------------------------------------------------------
+// Route mounting. Three classes, three different authentication mechanisms.
+// ---------------------------------------------------------------------------
+export const API_V1_PREFIX = "/api/v1";
+export const INTERNAL_JOBS_PREFIX = "/internal/jobs";
 
 export const ROUTES = {
   HEALTH: "/health",
+
+  /** Mounted under API_V1_PREFIX. Svix-signed, excluded from bearer auth. */
   WEBHOOKS: {
     RESEND: "/webhooks/resend",
   },
+
+  /** Mounted under API_V1_PREFIX. Signed-token only, excluded from bearer auth. */
+  UNSUBSCRIBE: "/unsubscribe",
+
+  /** Absolute paths: QStash calls these directly and signs the full URL. */
   INTERNAL_JOBS: {
     SEND_CHUNK: "/internal/jobs/send-chunk",
     CHUNK_FAILED: "/internal/jobs/chunk-failed",

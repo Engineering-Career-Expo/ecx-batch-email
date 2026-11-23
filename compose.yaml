@@ -1,3 +1,5 @@
+# Local development infrastructure only.
+# Production uses managed Postgres (pooled) + Upstash QStash — no self-hosted services.
 services:
   postgres:
     image: postgres:16-alpine
@@ -8,19 +10,17 @@ services:
       POSTGRES_PASSWORD: ecx_password
       POSTGRES_DB: ecx_batch_email
     ports:
-      - "5432:5432"
+      # Host port 5433 on purpose: a locally installed PostgreSQL service
+      # commonly owns 5432 on dev machines and wins the localhost binding,
+      # which fails auth confusingly ("password authentication failed").
+      - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-
-  redis:
-    image: redis:7-alpine
-    container_name: ecx-email-redis
-    restart: unless-stopped
-    ports:
-      - "6379:6379"
-    volumes:
-      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ecx_user -d ecx_batch_email"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
 volumes:
   pgdata:
-  redisdata:
