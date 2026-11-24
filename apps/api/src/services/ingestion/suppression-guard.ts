@@ -29,7 +29,8 @@ export async function freezeSendSet(
         sendSet: dispatchChunks.sendSet,
       })
       .from(dispatchChunks)
-      .where(eq(dispatchChunks.id, chunkId));
+      .where(eq(dispatchChunks.id, chunkId))
+      .for('update');
 
     if (!chunk) {
       throw new Error(`Dispatch chunk not found: ${chunkId}`);
@@ -57,7 +58,7 @@ export async function freezeSendSet(
         .where(
           and(
             eq(campaignRecipients.campaignId, chunk.campaignId),
-            sql`${campaignRecipients.id} = ANY(${chunk.sendSet}::uuid[])`,
+            sql`${campaignRecipients.id} = ANY(SELECT jsonb_array_elements_text(${JSON.stringify(chunk.sendSet)}::jsonb)::uuid)`,
           ),
         );
 
@@ -109,7 +110,7 @@ export async function freezeSendSet(
       .where(
         and(
           eq(campaignRecipients.campaignId, chunk.campaignId),
-          sql`${campaignRecipients.id} = ANY(${chunk.recipientIds}::uuid[])`,
+          sql`${campaignRecipients.id} = ANY(SELECT jsonb_array_elements_text(${JSON.stringify(chunk.recipientIds)}::jsonb)::uuid)`,
         ),
       );
 
@@ -130,7 +131,7 @@ export async function freezeSendSet(
             .from(suppressionList)
             .where(
               and(
-                sql`lower(${suppressionList.email}) = ANY(${emailsToCheck}::text[])`,
+                sql`lower(${suppressionList.email}) = ANY(SELECT jsonb_array_elements_text(${JSON.stringify(emailsToCheck)}::jsonb))`,
                 isNull(suppressionList.removedAt),
               ),
             )
@@ -164,7 +165,7 @@ export async function freezeSendSet(
           and(
             eq(campaignRecipients.campaignId, chunk.campaignId),
             eq(campaignRecipients.status, 'PENDING'),
-            sql`${campaignRecipients.id} = ANY(${suppressedRecipientIds}::uuid[])`,
+            sql`${campaignRecipients.id} = ANY(SELECT jsonb_array_elements_text(${JSON.stringify(suppressedRecipientIds)}::jsonb)::uuid)`,
           ),
         );
     }

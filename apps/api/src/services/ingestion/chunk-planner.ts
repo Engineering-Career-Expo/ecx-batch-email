@@ -92,7 +92,7 @@ export async function planCampaignChunks(
       .from(suppressionList)
       .where(
         and(
-          sql`lower(${suppressionList.email}) = ANY(${candidateEmails}::text[])`,
+          sql`lower(${suppressionList.email}) = ANY(SELECT jsonb_array_elements_text(${JSON.stringify(candidateEmails)}::jsonb))`,
           isNull(suppressionList.removedAt),
         ),
       );
@@ -120,7 +120,7 @@ export async function planCampaignChunks(
           and(
             eq(campaignRecipients.campaignId, campaignId),
             eq(campaignRecipients.status, 'PENDING'),
-            sql`${campaignRecipients.id} = ANY(${suppressedIds}::uuid[])`,
+            sql`${campaignRecipients.id} = ANY(SELECT jsonb_array_elements_text(${JSON.stringify(suppressedIds)}::jsonb)::uuid)`,
           ),
         );
     }
