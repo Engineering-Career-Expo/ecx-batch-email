@@ -85,8 +85,23 @@ export interface RenderedEmail {
 }
 
 export interface TestEmailRenderer {
-  /** Pure. Merge values are HTML-escaped in the body. */
+  /**
+   * Pure. Merge values are HTML-escaped in the body. Rejects a template that
+   * cannot be compiled or rendered with TemplateRenderError.
+   */
   render(version: RenderableTemplateVersion, variables: Readonly<Record<string, unknown>>): RenderedEmail;
+}
+
+/** The stored template is malformed. A content problem the user must fix, not a server fault. */
+export class TemplateRenderError extends Error {
+  constructor(
+    message: string,
+    readonly part: "subject" | "html",
+    options?: { cause?: unknown }
+  ) {
+    super(message, options);
+    this.name = "TemplateRenderError";
+  }
 }
 
 export interface OutgoingTestEmail {
