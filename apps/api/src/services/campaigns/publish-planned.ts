@@ -35,7 +35,9 @@ export class DispatchIncompleteError extends PublicError {
     super({
       status: 503,
       code: "PROVIDER_UNAVAILABLE",
-      message: "Dispatch incomplete: the queue did not accept every chunk. Retry dispatch to publish the rest.",
+      // Shared by dispatch, resume and retry-failed; repeating whichever was
+      // called publishes exactly the remainder.
+      message: "Dispatch incomplete: the queue did not accept every chunk. Retry to publish the rest.",
       details: { reason: "DISPATCH_INCOMPLETE", ...details },
       // Anticipated outage, not a bug: keep the details (the dashboard's
       // "Retry dispatch" prompt needs them) even in production.
