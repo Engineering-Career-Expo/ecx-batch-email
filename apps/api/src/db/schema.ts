@@ -90,6 +90,7 @@ export const uploads = pgTable('uploads', {
 export const campaignRecipients = pgTable('campaign_recipients', {
   id: uuid('id').primaryKey().defaultRandom(),
   campaignId: uuid('campaign_id').references(() => campaigns.id, { onDelete: 'cascade' }).notNull(),
+  position: integer('position').notNull(),
   email: text('email').notNull(),
   recipientName: text('recipient_name').notNull(),
   mergeData: jsonb('merge_data').notNull(),
@@ -103,7 +104,9 @@ export const campaignRecipients = pgTable('campaign_recipients', {
   bouncedAt: timestamp('bounced_at', { withTimezone: true }),
   complainedAt: timestamp('complained_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  campaignEmailUnique: uniqueIndex('campaign_recipients_campaign_email_unique').on(t.campaignId, t.email),
+}));
 
 /**
  * The unit of work: one QStash message = one chunk of up to 100 recipients =
