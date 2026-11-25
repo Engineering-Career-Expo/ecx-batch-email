@@ -7,4 +7,6 @@ export interface V1RouterOptions {
   requireAuth: RequestHandler;
   /** Throttles POST /dispatch per user (rate-limiter.ts DISPATCH_POLICY). */
   dispatchLimiter: RequestHandler;
+  /** Throttles POST /test-send per user (rate-limiter.ts TEST_SEND_POLICY). */
+  testSendLimiter: RequestHandler;
 }

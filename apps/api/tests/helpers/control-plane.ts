@@ -1,0 +1,228 @@
+import { randomUUID } from "node:crypto";
+import type { RequestHandler } from "express";
+import { vi } from "vitest";
+import { createApp } from "../../src/api/app.js";
+import { createRequireAuth, type AuthPrincipal } from "../../src/api/middlewares/auth.js";
+import { db } from "../../src/db/index.js";
+import { signAccessToken } from "../../src/lib/tokens.js";
+import { handlebarsTestRenderer } from "../../src/services/campaigns/adapters/handlebars-renderer.js";
+import { memoryTestSendStore } from "../../src/services/campaigns/adapters/test-send-store.js";
+import type {
+  ChunkPublisher,
+  ControlDeps,
+  PublishableChunk,
+  WatchdogScheduler,
+} from "../../src/services/campaigns/ports.js";
+import { testSql } from "./db.js";
+
+/**
+ * Shared fixtures for the /campaigns/:id/* control-plane integration tests:
+ * real Postgres for state, fakes for every external service.
+ *
+ * Each test file calls createControlPlaneFixtures() once. Every row it creates
+ * uses fresh UUIDs and is removed in teardown(), so files cannot collide.
+ */
+
+export const NOW = new Date("2026-11-25T12:00:00.000Z");
+
+export const passThrough: RequestHandler = (_req, _res, next) => next();
+
+export function okPublisher() {
+  const calls: PublishableChunk[][] = [];
+  const publisher: ChunkPublisher = {
+    publishCampaignChunks: vi.fn(async (_campaignId: string, chunks: readonly PublishableChunk[]) => {
+      calls.push([...chunks]);
+      return chunks.map((c) => ({ chunkId: c.id, messageId: `msg_${c.id}_e${c.epoch}` }));
+    }),
+  };
+  return { publisher, calls };
+}
+
+export interface CampaignFixture {
+  recipients?: number;
+  status?: string;
+  trackId?: string | null;
+  versionId?: string;
+}
+
+export interface HarnessLimiters {
+  dispatchLimiter?: RequestHandler;
+  testSendLimiter?: RequestHandler;
+}
+
+export type ChunkRow = {
+  id: string;
+  chunk_index: number;
+  status: string;
+  epoch: number;
+  qstash_message_id: string | null;
+  recipient_ids: string[];
+};
+
+export function createControlPlaneFixtures(label: string) {
+  const sql = testSql();
+  const run = randomUUID().slice(0, 8);
+  const ids = {
+    trackA: randomUUID(),
+    trackB: randomUUID(),
+    template: randomUUID(),
+    v1: randomUUID(),
+    v2: randomUUID(),
+  };
+
+  const principals = {
+    admin: {
+      id: randomUUID(), email: "admin@ecx.test", fullName: "Ada Admin",
+      role: "ADMIN", trackIds: [], tokenVersion: 0, isActive: true,
+    },
+    lead: {
+      id: randomUUID(), email: "lead@ecx.test", fullName: "Lee Lead",
+      role: "TRACK_LEAD", trackIds: [ids.trackA], tokenVersion: 0, isActive: true,
+    },
+  } satisfies Record<string, AuthPrincipal>;
+  type Who = keyof typeof principals;
+
+  const tokens = {} as Record<Who, string>;
+  const createdCampaigns: string[] = [];
+  const suppressedEmails: string[] = [];
+
+  const loadUser = async (id: string): Promise<AuthPrincipal | null> =>
+    Object.values(principals).find((p) => p.id === id) ?? null;
+
+  async function setup(templates: { v1?: { subject: string; html: string }; v2?: { subject: string; html: string } } = {}) {
+    tokens.admin = await signAccessToken({ sub: principals.admin.id, tv: 0 });
+    tokens.lead = await signAccessToken({ sub: principals.lead.id, tv: 0 });
+
+    const v1 = templates.v1 ?? { subject: "Hi {{recipient_name}}", html: "<p>Hi {{recipient_name}}</p>" };
+    const v2 = templates.v2 ?? { subject: "Hello {{recipient_name}}", html: "<p>Hello {{recipient_name}}</p>" };
+
+    await sql`
+      insert into tracks (id, name, slug, brand_primary_color) values
+        (${ids.trackA}, ${`${label} A ${run}`}, ${`${label}-a-${run}`}, '#112233'),
+        (${ids.trackB}, ${`${label} B ${run}`}, ${`${label}-b-${run}`}, '#445566')
+    `;
+    await sql`
+      insert into templates (id, name, subject, mjml_content, status)
+      values (${ids.template}, ${`${label} template ${run}`}, 'Hi', '<mjml></mjml>', 'PUBLISHED')
+    `;
+    await sql`
+      insert into template_versions (id, template_id, version_number, subject, mjml_content, compiled_html) values
+        (${ids.v1}, ${ids.template}, 1, ${v1.subject}, '<mjml></mjml>', ${v1.html}),
+        (${ids.v2}, ${ids.template}, 2, ${v2.subject}, '<mjml></mjml>', ${v2.html})
+    `;
+  }
+
+  async function teardown() {
+    if (createdCampaigns.length > 0) await sql`delete from campaigns where id in ${sql(createdCampaigns)}`;
+    if (suppressedEmails.length > 0) await sql`delete from suppression_list where email in ${sql(suppressedEmails)}`;
+    await sql`delete from template_versions where template_id = ${ids.template}`;
+    await sql`delete from templates where id = ${ids.template}`;
+    await sql`delete from tracks where id in ${sql([ids.trackA, ids.trackB])}`;
+    await sql.end({ timeout: 5 }).catch(() => undefined);
+  }
+
+  async function createCampaign(opts: CampaignFixture = {}) {
+    const id = randomUUID();
+    const emailPrefix = `r-${id.slice(0, 8)}-`;
+    const trackId = opts.trackId === undefined ? ids.trackA : opts.trackId;
+    await sql`
+      insert into campaigns (id, name, template_version_id, status, track_id)
+      values (${id}, ${`${label} campaign ${run}`}, ${opts.versionId ?? ids.v1}, ${opts.status ?? "DRAFT"}, ${trackId})
+    `;
+    createdCampaigns.push(id);
+
+    const n = opts.recipients ?? 3;
+    if (n > 0) {
+      await sql`
+        insert into campaign_recipients (campaign_id, position, email, recipient_name, merge_data)
+        select ${id}, g, ${emailPrefix} || g || '@ecx.test', 'Recipient ' || g,
+               jsonb_build_object('first_name', 'First' || g, 'score', g)
+        from generate_series(1, ${n}::int) as g
+      `;
+    }
+    return { id, email: (position: number) => `${emailPrefix}${position}@ecx.test` };
+  }
+
+  async function suppress(...emails: string[]) {
+    for (const email of emails) {
+      await sql`insert into suppression_list (email, reason) values (${email}, 'MANUAL')`;
+      suppressedEmails.push(email);
+    }
+  }
+
+  const campaignStatus = async (id: string): Promise<string | undefined> =>
+    (await sql`select status from campaigns where id = ${id}`)[0]?.status;
+
+  const chunksOf = (id: string) => sql<ChunkRow[]>`
+    select id, chunk_index, status, epoch, qstash_message_id, recipient_ids
+    from dispatch_chunks where campaign_id = ${id} order by chunk_index
+  `;
+
+  const recipientStatuses = async (id: string): Promise<Record<string, number>> =>
+    Object.fromEntries(
+      (await sql<{ status: string; n: number }[]>`
+        select status, count(*)::int as n from campaign_recipients where campaign_id = ${id} group by status
+      `).map((r) => [r.status, r.n])
+    );
+
+  function harness(overrides: Partial<ControlDeps> = {}, limiters: HarnessLimiters = {}) {
+    const { publisher, calls } = okPublisher();
+    const watchdog: WatchdogScheduler = { arm: vi.fn(async (id: string, epoch: number) => `wd_${id}_e${epoch}`) };
+    const deps: ControlDeps = {
+      settings: {
+        allowedSenderDomains: ["ecx.com.ng"],
+        dnsReleaseGatePassed: true,
+        enforceReleaseGate: false,
+        senderName: "ECX 7.0 Team",
+        senderEmail: "noreply@ecx.com.ng",
+      },
+      db,
+      publisher,
+      canceller: { cancelMessages: vi.fn(async (messageIds: readonly string[]) => messageIds.length) },
+      watchdog,
+      renderer: handlebarsTestRenderer(),
+      testSender: { send: vi.fn(async () => ({ messageId: "re_test" })) },
+      testSends: memoryTestSendStore({ now: () => NOW }),
+      clock: { now: () => NOW },
+      ...overrides,
+    };
+    const app = createApp({
+      v1: {
+        deps,
+        requireAuth: createRequireAuth(loadUser),
+        dispatchLimiter: limiters.dispatchLimiter ?? passThrough,
+        testSendLimiter: limiters.testSendLimiter ?? passThrough,
+      },
+    });
+    return { app, deps, publisher: deps.publisher, watchdog: deps.watchdog, calls };
+  }
+
+  async function markTested(deps: ControlDeps, campaignId: string, templateVersionId = ids.v1) {
+    await deps.testSends.record({
+      campaignId,
+      templateVersionId,
+      sentBy: principals.admin.id,
+      sentTo: principals.admin.email,
+      messageId: "re_test",
+      sentAt: NOW.toISOString(),
+    });
+  }
+
+  const bearer = (who: Who) => `Bearer ${tokens[who]}`;
+
+  return {
+    sql,
+    ids,
+    principals,
+    bearer,
+    setup,
+    teardown,
+    createCampaign,
+    suppress,
+    campaignStatus,
+    chunksOf,
+    recipientStatuses,
+    harness,
+    markTested,
+  };
+}

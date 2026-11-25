@@ -1,0 +1,215 @@
+import { createHash } from "node:crypto";
+import { and, asc, eq } from "drizzle-orm";
+import type { Logger } from "pino";
+import { API_V1_PREFIX, ROUTES } from "../../config/constants.js";
+import { env } from "../../config/env.js";
+import { campaignRecipients, campaigns, templateVersions } from "../../db/schema.js";
+import { ConflictError, NotFoundError, PublicError } from "../../lib/errors.js";
+import { createUnsubscribeToken } from "../../lib/tokens.js";
+import type { AuthenticatedUser } from "../../types/auth.js";
+import { TemplateRenderError, TestEmailProviderError, type ControlDeps } from "./ports.js";
+
+/**
+ * POST /api/v1/campaigns/:id/test-send (PRD v2 s6.3; DISPATCH_FLOW s2 phase 1).
+ *
+ * Renders the campaign's current template version with a sample recipient's
+ * merge data, sends ONE email to the caller's own inbox, and records the test
+ * send for that exact version, which is what unlocks dispatch.
+ *
+ * There is deliberately no recipient parameter: the address is always the
+ * authenticated user's, so this endpoint cannot be used to mail arbitrary
+ * addresses from the organisation's domain.
+ */
+
+export const TEST_SUBJECT_PREFIX = "[TEST] ";
+
+export interface TestSendResult {
+  campaignId: string;
+  messageId: string;
+  sentTo: string;
+  testedTemplateVersionId: string;
+  /** Whether a sample recipient's merge data was used (false: the campaign has no pending recipients yet). */
+  usedSampleRecipient: boolean;
+  sentAt: string;
+}
+
+/**
+ * RFC 5322 "From". The display name is always quoted: the default
+ * "ECX 7.0 Team" contains ".", a special character that is invalid unquoted.
+ */
+export function formatSender(name: string, email: string): string {
+  const cleaned = name.replace(/[\r\n]+/g, " ").trim();
+  if (cleaned === "") return email;
+  return `"${cleaned.replace(/["\\]/g, (c) => `\\${c}`)}" <${email}>`;
+}
+
+/**
+ * One key per (user, request), within Resend's 256-character limit. Hashed
+ * because the request id may come from the client's x-request-id header: a
+ * client retrying with the same id gets Resend's replay instead of a second
+ * email, and no header value can produce an oversized or malformed key.
+ */
+export function testSendIdempotencyKey(campaignId: string, userId: string, requestId: string): string {
+  const digest = createHash("sha256").update(`${userId}\n${requestId}`).digest("hex").slice(0, 32);
+  return `ecx/${campaignId}/test-${digest}`;
+}
+
+const unsubscribeUrl = (token: string) =>
+  `${env.APP_BASE_URL}${API_V1_PREFIX}${ROUTES.UNSUBSCRIBE}?token=${encodeURIComponent(token)}`;
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+export async function sendTestEmail(
+  campaignId: string,
+  user: AuthenticatedUser,
+  requestId: string,
+  deps: ControlDeps,
+  log: Logger
+): Promise<TestSendResult> {
+  const { db } = deps;
+
+  const [campaign] = await db
+    .select({
+      status: campaigns.status,
+      templateVersionId: campaigns.templateVersionId,
+      subject: templateVersions.subject,
+      compiledHtml: templateVersions.compiledHtml,
+    })
+    .from(campaigns)
+    .innerJoin(templateVersions, eq(templateVersions.id, campaigns.templateVersionId))
+    .where(eq(campaigns.id, campaignId))
+    .limit(1);
+
+  if (!campaign) throw new NotFoundError("Campaign not found");
+  if (campaign.status !== "DRAFT") {
+    // The test send exists to unlock dispatch; after dispatch it would
+    // describe a version that can no longer change.
+    throw new ConflictError(`A ${campaign.status} campaign cannot be test-sent.`, {
+      reason: "INVALID_STATUS",
+      status: campaign.status,
+    });
+  }
+
+  // Sample data: the first pending recipient in file order, the one the real
+  // send starts with. None yet is fine; missing variables render empty.
+  const [sample] = await db
+    .select({ recipientName: campaignRecipients.recipientName, email: campaignRecipients.email, mergeData: campaignRecipients.mergeData })
+    .from(campaignRecipients)
+    .where(and(eq(campaignRecipients.campaignId, campaignId), eq(campaignRecipients.status, "PENDING")))
+    .orderBy(asc(campaignRecipients.position))
+    .limit(1);
+
+  // The unsubscribe link must work like a real one but must not act on a real
+  // recipient: clicking it in a test email would otherwise suppress that
+  // person. It is signed for this campaign with the tester's user id, which
+  // never matches a campaign_recipients row.
+  const unsubscribe = unsubscribeUrl(createUnsubscribeToken({ campaignId, recipientId: user.id }));
+
+  const variables: Record<string, unknown> = {
+    ...asRecord(sample?.mergeData),
+    ...(sample ? { recipient_name: sample.recipientName, email: sample.email } : {}),
+    // System values last, so a spreadsheet column cannot replace them.
+    unsubscribe_url: unsubscribe,
+  };
+
+  let rendered;
+  try {
+    rendered = deps.renderer.render({ subject: campaign.subject, compiledHtml: campaign.compiledHtml }, variables);
+  } catch (err) {
+    if (err instanceof TemplateRenderError) {
+      throw new PublicError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: err.message,
+        details: { reason: "TEMPLATE_RENDER_FAILED", part: err.part },
+        cause: err,
+      });
+    }
+    throw err;
+  }
+
+  let messageId: string;
+  try {
+    ({ messageId } = await deps.testSender.send({
+      from: formatSender(deps.settings.senderName, deps.settings.senderEmail),
+      to: user.email,
+      subject: `${TEST_SUBJECT_PREFIX}${rendered.subject}`,
+      html: rendered.html,
+      text: rendered.text,
+      headers: {
+        "List-Unsubscribe": `<${unsubscribe}>`,
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      },
+      // test=true lets webhook processing tell this apart from campaign mail;
+      // no recipient_id, since no campaign recipient received it.
+      tags: [
+        { name: "campaign_id", value: campaignId },
+        { name: "test", value: "true" },
+      ],
+      idempotencyKey: testSendIdempotencyKey(campaignId, user.id, requestId),
+    }));
+  } catch (err) {
+    if (!(err instanceof TestEmailProviderError)) throw err;
+    log.warn({ err, providerStatus: err.providerStatus }, "Test send refused or failed at the email provider");
+    if (err.isRejection) {
+      throw new PublicError({
+        status: 422,
+        code: "VALIDATION_FAILED",
+        message: `The email provider rejected the test email: ${err.message}`,
+        details: { reason: "PROVIDER_REJECTED", providerStatus: err.providerStatus },
+        cause: err,
+      });
+    }
+    throw new PublicError({
+      status: 502,
+      code: "PROVIDER_UNAVAILABLE",
+      message: "The email provider is unavailable. Try the test send again shortly.",
+      details: { reason: "PROVIDER_UNAVAILABLE", providerStatus: err.providerStatus },
+      expected: true,
+      cause: err,
+    });
+  }
+
+  const sentAt = deps.clock.now().toISOString();
+
+  // Keyed by the version actually rendered. If the template was swapped while
+  // this ran, the record is still true, just for a version that is no longer
+  // current, and dispatch (which compares against the current version under
+  // a row lock) will ask for a new test. No stale unlock is possible.
+  try {
+    await deps.testSends.record({
+      campaignId,
+      templateVersionId: campaign.templateVersionId,
+      sentBy: user.id,
+      sentTo: user.email,
+      messageId,
+      sentAt,
+    });
+  } catch (err) {
+    log.error({ err, messageId }, "Test email sent but the test send could not be recorded");
+    throw new PublicError({
+      status: 503,
+      code: "PROVIDER_UNAVAILABLE",
+      message: "The test email was sent but could not be recorded, so dispatch is still locked. Send the test again.",
+      details: { reason: "TEST_SEND_NOT_RECORDED", messageId },
+      expected: true,
+      cause: err,
+    });
+  }
+
+  log.info(
+    { event: "campaign.test_sent", userId: user.id, templateVersionId: campaign.templateVersionId, messageId },
+    "Test email sent"
+  );
+
+  return {
+    campaignId,
+    messageId,
+    sentTo: user.email,
+    testedTemplateVersionId: campaign.templateVersionId,
+    usedSampleRecipient: sample !== undefined,
+    sentAt,
+  };
+}
