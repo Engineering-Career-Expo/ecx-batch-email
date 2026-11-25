@@ -1,5 +1,6 @@
 import { PassThrough, Readable } from 'node:stream';
 import ExcelJS from 'exceljs';
+import * as XLSX from 'xlsx';
 import { describe, expect, it } from 'vitest';
 import {
   normalizeWhitespace,
@@ -7,8 +8,11 @@ import {
 } from '../../../src/services/ingestion/sanitization.js';
 import {
   MAX_UPLOAD_BYTES,
+  UnsupportedUploadFormatError,
   UploadSizeExceededError,
   parseCsvStream,
+  parseRecipientUploadStream,
+  parseXlsStream,
   parseXlsxStream,
 } from '../../../src/services/ingestion/streaming-parser.js';
 
@@ -72,11 +76,17 @@ describe('streaming-parser', () => {
     expect(result.totalRowsRead).toBe(4);
     expect(result.validRows).toHaveLength(2);
     expect(result.validRows[0]).toMatchObject({
+      rowNumber: 2,
       email: 'alice@example.com',
       fullName: 'Alice Smith',
       metadata: { track: 'Backend' },
     });
-    expect(result.validRows[1]?.email).toBe('charlie@example.com');
+    expect(result.validRows[1]).toMatchObject({
+      rowNumber: 5,
+      email: 'charlie@example.com',
+      fullName: 'Charlie Day',
+      metadata: { track: 'AI' },
+    });
 
     expect(result.invalidRows).toHaveLength(2);
     expect(result.invalidRows[0]).toMatchObject({
@@ -118,7 +128,11 @@ describe('streaming-parser', () => {
 
     expect(parsed.totalRowsRead).toBe(3);
     expect(parsed.validRows).toHaveLength(1);
-    expect(parsed.validRows[0]?.email).toBe('dana@example.com');
+    expect(parsed.validRows[0]).toMatchObject({
+      rowNumber: 2,
+      email: 'dana@example.com',
+      fullName: 'Dana White',
+    });
     expect(parsed.invalidRows).toHaveLength(2);
     expect(parsed.invalidRows[0]?.reason).toBe('DUPLICATE_EMAIL');
     expect(parsed.invalidRows[1]?.reason).toBe('INVALID_FORMAT');
@@ -129,5 +143,84 @@ describe('streaming-parser', () => {
     await expect(parseXlsxStream(Readable.from(oversizedXlsx))).rejects.toBeInstanceOf(
       UploadSizeExceededError,
     );
+  });
+
+  it('parses valid XLS buffers/streams, preserves rowNumber, and flags duplicates/invalid rows', async () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['email', 'full_name', 'department'],
+      ['erin@example.com', 'Erin Meyer', 'Systems'],
+      ['ERIN@example.com', 'Erin Dupe', 'Systems'],
+      ['bad-address', 'Bad Row', 'Design'],
+      ['frank@example.com', 'Frank Castle', 'Security'],
+    ]);
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const xlsBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xls' }) as Buffer;
+
+    const parsed = await parseXlsStream(Readable.from(xlsBuffer));
+
+    expect(parsed.totalRowsRead).toBe(4);
+    expect(parsed.validRows).toHaveLength(2);
+    expect(parsed.validRows[0]).toMatchObject({
+      rowNumber: 2,
+      email: 'erin@example.com',
+      fullName: 'Erin Meyer',
+      metadata: { department: 'Systems' },
+    });
+    expect(parsed.validRows[1]).toMatchObject({
+      rowNumber: 5,
+      email: 'frank@example.com',
+      fullName: 'Frank Castle',
+      metadata: { department: 'Security' },
+    });
+    expect(parsed.invalidRows).toHaveLength(2);
+    expect(parsed.invalidRows[0]).toMatchObject({
+      rowNumber: 3,
+      rawEmail: 'ERIN@example.com',
+      reason: 'DUPLICATE_EMAIL',
+    });
+    expect(parsed.invalidRows[1]).toMatchObject({
+      rowNumber: 4,
+      rawEmail: 'bad-address',
+      reason: 'INVALID_FORMAT',
+    });
+  });
+
+  it('rejects oversized XLS uploads with UploadSizeExceededError', async () => {
+    const oversizedXls = Buffer.alloc(MAX_UPLOAD_BYTES + 1024, 0xd0);
+    await expect(parseXlsStream(Readable.from(oversizedXls))).rejects.toBeInstanceOf(
+      UploadSizeExceededError,
+    );
+  });
+
+  it('routes .csv, .xlsx, and .xls via parseRecipientUploadStream and rejects unsupported extensions', async () => {
+    const csvResult = await parseRecipientUploadStream(
+      'recipients.csv',
+      Buffer.from('email,name\ngrace@example.com,Grace Hopper\n', 'utf8'),
+    );
+    expect(csvResult.validRows[0]).toMatchObject({
+      rowNumber: 2,
+      email: 'grace@example.com',
+      fullName: 'Grace Hopper',
+    });
+
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['email', 'name'],
+      ['heidi@example.com', 'Heidi Klum'],
+    ]);
+    XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+    const xlsBuffer = XLSX.write(wb, { type: 'buffer', bookType: 'xls' }) as Buffer;
+
+    const xlsResult = await parseRecipientUploadStream('legacy.xls', xlsBuffer);
+    expect(xlsResult.validRows[0]).toMatchObject({
+      rowNumber: 2,
+      email: 'heidi@example.com',
+      fullName: 'Heidi Klum',
+    });
+
+    await expect(
+      parseRecipientUploadStream('notes.txt', Buffer.from('hello', 'utf8')),
+    ).rejects.toBeInstanceOf(UnsupportedUploadFormatError);
   });
 });

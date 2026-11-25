@@ -38,6 +38,7 @@
     "postgres": "^4.1.1",
     "resend": "^4.1.2",
     "svix": "^1.60.0",
+    "xlsx": "^0.18.5",
     "zod": "^3.24.2"
   },
   "devDependencies": {
