@@ -196,7 +196,7 @@ One row per spreadsheet ingested into a campaign. Raw file bytes are streamed in
 | `campaign_id` | `uuid` | `FK campaigns.id ON DELETE CASCADE`, `NOT NULL` | Owning campaign. |
 | `uploaded_by` | `uuid` | `FK users.id`, `NOT NULL` | Accountability for recipient source data. |
 | `original_filename`| `text` | `NOT NULL` | Traces back to source file in the audit modal. |
-| `file_type` | `text` | `NOT NULL`, `CHECK (file_type IN ('csv', 'xlsx', 'xls'))` | Restricts upload to supported formats. |
+| `file_type` | `text` | `NOT NULL`, `CHECK (file_type IN ('csv', 'xlsx'))` | Restricts upload to supported formats. |
 | `file_size_bytes` | `integer` | `NOT NULL`, `CHECK (file_size_bytes <= 4194304)` | Enforces the 4 MB upload limit at data level. |
 | `file_sha256` | `text` | `NOT NULL` | Detects accidental duplicate spreadsheet uploads into the same campaign. |
 | `status` | `upload_status` | `NOT NULL` | Drives UI upload progress and failure feedback. |
@@ -258,12 +258,12 @@ The unit of work: **1 QStash message = 1 chunk of up to 100 recipients = 1 Resen
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `PRIMARY KEY` | Carried in QStash message body (payload hygiene: IDs only). |
 | `campaign_id` | `uuid` | `FK campaigns.id ON DELETE CASCADE`, `NOT NULL` | Parent campaign and state gate lookup. |
-| `seq` | `integer` | `NOT NULL` | Sequential chunk index within the campaign; drives ETA and progress calculation. |
+| `chunk_index` | `integer` | `NOT NULL` | Sequential chunk index within the campaign; drives ETA and progress calculation. |
 | `recipient_ids` | `uuid[]` | `NOT NULL`, `CHECK (cardinality(recipient_ids) BETWEEN 1 AND 100)` | Planned recipients for this chunk. |
 | `send_set` | `uuid[]` | `NULL` | Recipients frozen at first claim after send-time suppression check. Reused on retries to prevent payload drift. |
 | `status` | `chunk_status` | `NOT NULL DEFAULT 'PLANNED'` | Claim state machine. `SENT` is terminal; duplicates short-circuit immediately. |
 | `epoch` | `integer` | `NOT NULL DEFAULT 0` | Increment on Resume; embedded in QStash dedup ID (`chunk_{id}_e{epoch}`). |
-| `attempts` | `integer` | `NOT NULL DEFAULT 0` | Claim counter; enables retry thresholds and DLQ escalation. |
+| `attempt_count` | `integer` | `NOT NULL DEFAULT 0` | Claim counter; enables retry thresholds and DLQ escalation. |
 | `lease_until` | `timestamptz` | `NULL` | Lease expiration (`now() + 120s`). Prevents concurrent handler execution; allows recovery on crash. |
 | `qstash_message_id`| `text` | `NULL` | Stored QStash message ID for cancellations and console tracing. |
 | `idempotency_key` | `text` | `NOT NULL`, `UNIQUE` | `ecx/{campaignId}/chunk-{chunkId}`: Resend idempotency key, stable across all attempts and epochs. |
@@ -278,7 +278,7 @@ The unit of work: **1 QStash message = 1 chunk of up to 100 recipients = 1 Resen
 | `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Last update timestamp. |
 
 **Indexes & Constraints:**
-- `UNIQUE (campaign_id, seq)`: Guarantees that chunk planning is strictly idempotent.
+- `UNIQUE (campaign_id, chunk_index)` (`dispatch_chunks_campaign_chunk_index_unique`): Guarantees that chunk planning is strictly idempotent.
 - Index on `(campaign_id, status)` for watchdog sweeps and dashboard polling.
 - Partial index on `(lease_until) WHERE status = 'SENDING'` for efficient discovery of expired leases.
 - `attempt_log` is trimmed to the last 10 entries during `UPDATE` to maintain row size.
@@ -297,8 +297,8 @@ Global do-not-email list checked at upload and rechecked at send time (PRD s3.3 
 | `bounce_subtype` | `text` | `NULL` | Provider diagnostic details. |
 | `source_campaign_id`| `uuid` | `FK campaigns.id ON DELETE SET NULL`, `NULL` | Campaign that triggered the suppression. |
 | `source_recipient_id`| `uuid` | `NULL` (no FK) | Recipient ID tag; retained even after old campaigns are purged. |
-| `source_svix_id` | `text` | `NULL` | Links to the specific webhook event that created the suppression. |
-| `note` | `text` | `NULL` | Administrator notes on manual additions. |
+| `source_event_id` | `text` | `NULL` | Links to the specific webhook event that created the suppression. |
+| `notes` | `text` | `NULL` | Administrator notes on manual additions. |
 | `created_by` | `uuid` | `FK users.id`, `NULL` | `NULL` for automated webhooks; set for manual admin additions. |
 | `removed_at` | `timestamptz` | `NULL` | Soft removal timestamp instead of hard `DELETE`. Preserves audit evidence. |
 | `removed_by` | `uuid` | `FK users.id`, `NULL` | Admin user who lifted the suppression. |

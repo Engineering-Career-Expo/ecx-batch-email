@@ -72,8 +72,8 @@ Once preconditions pass, the dispatch process initiates a single database transa
    ORDER BY position ASC;
    ```
 2. **Chunk Partitioning:** The recipient list is partitioned into chunks of up to 100 rows (`CHUNK_SIZE = 100`, matching Resend's batch endpoint maximum).
-3. **Chunk Creation:** For each chunk, a row is inserted into `dispatch_chunks` with status `PLANNED` and a sequential sequence number `seq`:
-   - `(campaign_id, seq)` is unique, ensuring re-planning cannot duplicate chunks.
+3. **Chunk Creation:** For each chunk, a row is inserted into `dispatch_chunks` with status `PLANNED` and a sequential index `chunk_index`:
+   - `(campaign_id, chunk_index)` is unique, ensuring re-planning cannot duplicate chunks.
    - `idempotency_key` is calculated as `ecx/{campaignId}/chunk-{chunkId}`.
 4. **Campaign State Lock:** The campaign status transitions from `DRAFT` to `SENDING`, setting `dispatched_at = now()`.
 
@@ -159,7 +159,7 @@ UPDATE dispatch_chunks
 SET 
     status = 'SENDING',
     lease_until = now() + interval '120 seconds',
-    attempts = attempts + 1,
+    attempt_count = attempt_count + 1,
     updated_at = now()
 WHERE id = $1
   AND (
