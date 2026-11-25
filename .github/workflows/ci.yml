@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [development, main]
+  push:
+    branches: [development, main]
+
+# Least privilege: these jobs only read the repo. No secrets are used anywhere;
+# the test suite loads dummy values from apps/api/tests/.env.test.
+permissions:
+  contents: read
+
+# A new push to the same PR cancels the older run. Runs on development/main
+# themselves are never cancelled, so every merge gets a complete result.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  api:
+    name: API - typecheck, drizzle check, migrations, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    # The database-backed integration tests need a real Postgres with the
+    # migrations applied. tests/setup.ts loads tests/.env.test with
+    # override: true, so this service must match the DATABASE_URL in that file
+    # exactly (user, password, database, host port 5433). A job-level
+    # DATABASE_URL would be ignored by the tests.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ecx_user
+          POSTGRES_PASSWORD: ecx_password
+          POSTGRES_DB: ecx_batch_email_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U ecx_user -d ecx_batch_email_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Used by drizzle-kit migrate (drizzle.config.ts reads process.env; there
+      # is no apps/api/.env in CI). Same database the tests connect to.
+      DATABASE_URL: postgresql://ecx_user:ecx_password@localhost:5433/ecx_batch_email_test
+
+    defaults:
+      run:
+        working-directory: apps/api
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # npm workspaces: one install at the root covers apps/api and apps/web.
+      - name: Install
+        working-directory: .
+        run: npm ci
+
+      # tsconfig.test.json extends tsconfig.json and includes src + tests, so
+      # this one pass covers what `npm run build` would typecheck as well.
+      - name: Typecheck (src + tests)
+        run: npm run typecheck:tests
+
+      # Fails if schema.ts changed without a matching migration, or if the
+      # migration journal/snapshots are inconsistent (e.g. two branches both
+      # generated migration 000N).
+      - name: Drizzle migration consistency
+        run: npx drizzle-kit check
+
+      # Applies every migration to an empty Postgres. Catches SQL that drizzle
+      # generated but Postgres rejects, and prepares the schema the
+      # integration tests run against.
+      - name: Apply migrations
+        run: npx drizzle-kit migrate
+
+      # CI=true (set by GitHub) makes tests/helpers/db.ts fail instead of
+      # skipping when the database is unreachable, so a broken service can
+      # never turn into a silently green run.
+      - name: Unit and integration tests
+        run: npm test
+
+  # Not enabled yet: `npm --prefix apps/web run build` currently fails on unused
+  # imports in apps/web/src/App.tsx (TS6133). Add a web job once that is fixed:
+  #
+  # web:
+  #   name: Web - typecheck and build
+  #   runs-on: ubuntu-latest
+  #   timeout-minutes: 10
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-node@v4
+  #       with:
+  #         node-version: 22
+  #         cache: npm
+  #     - run: npm ci
+  #     - run: npm --prefix apps/web run build
