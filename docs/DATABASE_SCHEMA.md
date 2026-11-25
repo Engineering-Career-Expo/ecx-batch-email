@@ -196,7 +196,7 @@ One row per spreadsheet ingested into a campaign. Raw file bytes are streamed in
 | `campaign_id` | `uuid` | `FK campaigns.id ON DELETE CASCADE`, `NOT NULL` | Owning campaign. |
 | `uploaded_by` | `uuid` | `FK users.id`, `NOT NULL` | Accountability for recipient source data. |
 | `original_filename`| `text` | `NOT NULL` | Traces back to source file in the audit modal. |
-| `file_type` | `text` | `NOT NULL`, `CHECK (file_type IN ('csv', 'xlsx', 'xls'))` | Restricts upload to supported formats. |
+| `file_type` | `text` | `NOT NULL`, `CHECK (file_type IN ('csv', 'xlsx'))` | Restricts upload to supported formats. |
 | `file_size_bytes` | `integer` | `NOT NULL`, `CHECK (file_size_bytes <= 4194304)` | Enforces the 4 MB upload limit at data level. |
 | `file_sha256` | `text` | `NOT NULL` | Detects accidental duplicate spreadsheet uploads into the same campaign. |
 | `status` | `upload_status` | `NOT NULL` | Drives UI upload progress and failure feedback. |

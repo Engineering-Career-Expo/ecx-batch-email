@@ -347,7 +347,7 @@ graph TD
 **Accountability:** schema, upload streaming, sanitization, dedup, suppression.
 
 1. **Schema (Drizzle):** all changes in Section 4, including `dispatch_chunks`, `webhook_events`, indexes, and pooled-connection-safe configuration (HTTP or pooled driver; no per-request long-lived connections).
-2. **Streaming parser:** `.csv`, `.xlsx`, `.xls` via streaming readers; 4 MB upload cap; memory-safe on serverless.
+2. **Streaming parser:** `.csv` and `.xlsx` via streaming readers; 4 MB upload cap; memory-safe on serverless. Legacy `.xls` is out of scope for MVP (the only maintained npm option, `xlsx@0.18.5`, has known vulnerabilities and we parse untrusted uploads); add it later if users need it, with a patched parser.
 3. **Sanitization and validation:** lowercase/trim, strict address validation. **Validation must be strict enough to prevent Resend's atomic batch failure** (a malformed address would otherwise fail 100 emails).
 4. **Dedup and suppression:** intra-file dedup at upload; suppression check at upload **and** at send time (Section 3.3, step 6).
 5. **Ingestion audit response object** for the shadcn/ui dialog (unchanged).
