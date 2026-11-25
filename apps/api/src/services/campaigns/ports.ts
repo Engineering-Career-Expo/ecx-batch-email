@@ -16,6 +16,12 @@ import type { db as defaultDb } from "../../db/index.js";
 
 export type Database = typeof defaultDb;
 
+/** The handle inside db.transaction(). Same query API as Database. */
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/** Anything queries can run on: the pool, or an open transaction. */
+export type Queryable = Database | Transaction;
+
 // ---------------------------------------------------------------------------
 // Queue
 // ---------------------------------------------------------------------------
@@ -178,8 +184,19 @@ export interface Clock {
 
 export const systemClock: Clock = { now: () => new Date() };
 
+/** Release gate and sender identity, as dispatch and test-send see them. */
+export interface ControlSettings {
+  /** Lower-cased. Empty means the sender-domain check is off (never in production). */
+  allowedSenderDomains: readonly string[];
+  dnsReleaseGatePassed: boolean;
+  enforceReleaseGate: boolean;
+  senderName: string;
+  senderEmail: string;
+}
+
 /** Everything the control services are given. Tests inject fakes for each. */
 export interface ControlDeps {
+  settings: ControlSettings;
   db: Database;
   publisher: ChunkPublisher;
   canceller: MessageCanceller;
