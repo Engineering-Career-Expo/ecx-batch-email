@@ -74,6 +74,45 @@ describe("compileTemplate", () => {
     expect(() => compile(section("<mj-text>ok</mj-text>"), "{{{headline}}}")).toThrow(TemplateCompileError);
   });
 
+  it("rejects a misspelled helper, which would otherwise throw 'Missing helper' at send time", () => {
+    const error = compileError(() => compile(section("<mj-text>{{formatdate interview_at 'long'}}</mj-text>")));
+
+    expect(error.issues[0]!.message).toMatch(/Unknown helper "formatdate" in body/);
+  });
+
+  it("rejects unknown helpers in block, hash-only and subexpression form, and in the subject", () => {
+    expect(() => compile(section("<mj-text>{{#unlessEquals a b}}x{{/unlessEquals}}</mj-text>"))).toThrow(/Unknown helper "unlessEquals"/);
+    expect(() => compile(section("<mj-text>{{link url=meet_url}}</mj-text>"))).toThrow(/Unknown helper "link"/);
+    expect(() => compile(section('<mj-text>{{default (upper first_name) "x"}}</mj-text>'))).toThrow(/Unknown helper "upper"/);
+    expect(() => compile(section("<mj-text>ok</mj-text>"), "Hi {{shout first_name}}")).toThrow(/Unknown helper "shout" in subject/);
+  });
+
+  it("rejects partials, which are never registered and would throw at send time", () => {
+    const error = compileError(() => compile(section("<mj-text>{{> footer}}</mj-text>")));
+
+    expect(error.issues[0]!.message).toMatch(/Partials/);
+  });
+
+  it("rejects decorators", () => {
+    expect(() => compile(section("<mj-text>{{* inline}}</mj-text>"))).toThrow(/Decorators/);
+  });
+
+  it("still accepts plain variables and sections, which render without a helper", () => {
+    expect(() =>
+      compile(section("<mj-text>{{first_name}} {{#cohort}}{{name}}{{/cohort}} {{track.name}}</mj-text>"))
+    ).not.toThrow();
+  });
+
+  it("escapes markup characters in the preheader so they cannot break the MJML", () => {
+    const { compiledHtml } = compileTemplate({
+      bodyMjml: section("<mj-text>ok</mj-text>"),
+      subject: "s",
+      preheader: 'Q&A <today> for {{default first_name "you"}}',
+    });
+
+    expect(compiledHtml).toContain('Q&amp;A &lt;today&gt; for {{default first_name "you"}}');
+  });
+
   it("reports Handlebars syntax errors against the source, before running MJML", () => {
     const error = compileError(() => compile(section("<mj-text>{{#if x}}unclosed</mj-text>")));
 

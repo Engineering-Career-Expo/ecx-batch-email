@@ -64,14 +64,15 @@ export function compileTemplate(input: CompileTemplateInput): CompiledTemplate {
   const preheaderAst = input.preheader ? parseOrCollect(input.preheader, "preheader", issues) : null;
   if (issues.length > 0) throw new TemplateCompileError(issues);
 
-  for (const ast of [sourceAst, subjectAst, preheaderAst]) {
-    if (ast && usesTripleStash(ast)) {
-      issues.push({
-        message:
-          "Triple-stash {{{...}}} is not allowed: it disables HTML escaping, so spreadsheet data could inject markup. Use {{...}} (or {{nl2br ...}} for line breaks).",
-      });
-      break;
-    }
+  // Anything that compiles here but throws inside renderChunk would fail a whole
+  // 100-recipient chunk at send time, so it is rejected now.
+  const sources: Array<[hbs.AST.Program | null, string]> = [
+    [sourceAst, "body"],
+    [subjectAst, "subject"],
+    [preheaderAst, "preheader"],
+  ];
+  for (const [ast, where] of sources) {
+    if (ast) issues.push(...findUnsafeConstructs(ast, where));
   }
   if (issues.length > 0) throw new TemplateCompileError(issues);
 
@@ -146,14 +147,67 @@ function walk(node: unknown, visit: (node: Node) => void): void {
   }
 }
 
-function usesTripleStash(ast: hbs.AST.Program): boolean {
-  let found = false;
+type HelperCall = hbs.AST.MustacheStatement | hbs.AST.BlockStatement | hbs.AST.SubExpression;
+
+const HELPER_CALL_TYPES = new Set(["MustacheStatement", "BlockStatement", "SubExpression"]);
+
+/**
+ * Constructs that pass Handlebars parsing but cannot render safely:
+ *  - triple-stash, which disables escaping;
+ *  - partials ({{> footer}}): none are registered, so rendering throws;
+ *  - decorators ({{* name}}): deprecated and unregistered, so rendering throws;
+ *  - a helper call to an unknown name, e.g. the typo {{formatdate x "long"}},
+ *    which throws "Missing helper" at render time.
+ *
+ * Anything with params or a hash is a helper call to Handlebars, so its name
+ * must be a registered helper. A bare {{name}} or {{#name}} with neither is a
+ * variable lookup or section, which renders (possibly empty) without throwing.
+ */
+export function findUnsafeConstructs(ast: hbs.AST.Program, where: string): TemplateIssue[] {
+  const issues: TemplateIssue[] = [];
+  const at = (node: Node) => (node.loc ? { line: node.loc.start.line } : {});
+
   walk(ast, (node) => {
+    switch (node.type) {
+      case "PartialStatement":
+      case "PartialBlockStatement":
+        issues.push({
+          message: `Partials ({{> ...}}) are not supported in ${where}. Put shared content in the master layout instead.`,
+          ...at(node),
+        });
+        return;
+      case "Decorator":
+      case "DecoratorBlock":
+        issues.push({ message: `Decorators ({{* ...}}) are not supported in ${where}.`, ...at(node) });
+        return;
+    }
+
     if (node.type === "MustacheStatement" && (node as unknown as hbs.AST.MustacheStatement).escaped === false) {
-      found = true;
+      issues.push({
+        message:
+          `Triple-stash {{{...}}} is not allowed in ${where}: it disables HTML escaping, so spreadsheet data ` +
+          "could inject markup. Use {{...}} (or {{nl2br ...}} for line breaks).",
+        ...at(node),
+      });
+    }
+
+    if (!HELPER_CALL_TYPES.has(node.type)) return;
+    const call = node as unknown as HelperCall;
+    const isCall = call.params.length > 0 || (call.hash?.pairs.length ?? 0) > 0;
+    if (!isCall || call.path.type !== "PathExpression") return;
+
+    const name = (call.path as hbs.AST.PathExpression).original;
+    if (!HELPER_NAMES.has(name)) {
+      issues.push({
+        message:
+          `Unknown helper "${name}" in ${where}. Available helpers: ` +
+          `${[...HELPER_NAMES].sort().join(", ")}. Helper names are case-sensitive.`,
+        ...at(node),
+      });
     }
   });
-  return found;
+
+  return issues;
 }
 
 /**

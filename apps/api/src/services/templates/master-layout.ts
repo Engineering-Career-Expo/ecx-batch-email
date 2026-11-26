@@ -44,7 +44,10 @@ export const SYSTEM_VARIABLES = [
 ] as const;
 
 export function wrapInMasterLayout(bodyMjml: string, options: { preheader?: string } = {}): string {
-  const preheader = options.preheader ?? "";
+  // The preheader is plain text placed inside MJML markup: a "<" or "&" typed by
+  // an author would otherwise be parsed as markup. Quotes are left alone so
+  // Handlebars string arguments ({{default x "y"}}) still parse.
+  const preheader = (options.preheader ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
   return `<mjml>
   <mj-head>
