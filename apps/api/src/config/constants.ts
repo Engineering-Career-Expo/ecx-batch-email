@@ -19,10 +19,10 @@ export const QSTASH_CONFIG = {
     PARALLELISM: 3,
   },
   HTTP_TIMEOUT_SECONDS: 60,
-  RETRY_COUNT: 5,
+  RETRY_COUNT: 3,
   // QStash retry delay expression (Upstash-Retry-Delay header), in ms:
   // 1s, 2s, 4s, 8s, 16s ... capped at 60s.
-  RETRY_DELAY_EXPRESSION: "min(60000, pow(2, retried) * 1000)",
+  RETRY_DELAY_EXPRESSION: "max(2000, pow(2, retried) * 2000)",
 } as const;
 
 // Our own retry/backoff policy for calls to Resend inside the worker
@@ -39,7 +39,7 @@ export const LEASE_CONFIG = {
   CHUNK_LEASE_DURATION_SECONDS: 120,
   CHUNK_LEASE_TIMEOUT_MS: 120_000,
   CHUNK_RETRY_AFTER_SECONDS: 30, // 503 Retry-After header for concurrent collision
-  WATCHDOG_DELAY_MINUTES: 5,
+  WATCHDOG_DELAY_SECONDS: 60,
 } as const;
 
 // ---------------------------------------------------------------------------
