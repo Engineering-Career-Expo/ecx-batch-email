@@ -239,11 +239,11 @@ v1.1 claimed duplicates were "mathematically impossible." No queue delivering ov
 ### 3.5 Pause, Resume, Cancel, and Recovery
 
 * **Pause:** set campaign `PAUSED`. In-flight chunks finish; queued deliveries arrive, see the gate, mark themselves `HELD`, and return 200.
-* **Resume:** set `SENDING`; re-publish all `HELD` chunks with `epoch + 1` in the dedup ID (Resend key unchanged); re-arm the watchdog.
-* **Cancel:** set `CANCELLED`; recipients still `PENDING` become `CANCELLED`; best-effort cancel of queued QStash messages using the stored message IDs. The database gate is authoritative even if cancellation of a queued message fails.
+* **Resume:** set `SENDING` and `campaigns.epoch = epoch + 1`; re-publish all `HELD` chunks (and any `PLANNED` chunk a pause stopped before publishing) with the new epoch in the dedup ID (Resend key unchanged); re-arm the watchdog.
+* **Cancel:** set `CANCELLED` and record `cancelled_by`; recipients still `PENDING` become `CANCELLED`; unstarted chunks (and `SENDING` chunks with an expired lease) become `CANCELLED`; best-effort cancel of queued QStash messages using the stored message IDs. The database gate is authoritative even if cancellation of a queued message fails.
 * **Global kill switch (admin):** pause the `resend-global` flow-control key to hold all delivery across campaigns without discarding messages; resume to continue.
 * **Watchdog repairs:** chunks stuck in `PLANNED` (publish failed) are re-published; chunks in `SENDING` with an expired lease and no live delivery are re-published; chunks ambiguous for more than 24 hours go to `NEEDS_REVIEW`; when every chunk is terminal, the campaign becomes `COMPLETED` or `COMPLETED_WITH_ERRORS`.
-* **Final failure:** after QStash exhausts retries, it calls `/internal/jobs/chunk-failed`. The handler marks the chunk `FAILED`, marks unsent recipients `FAILED` with the last error, and updates counters. A copy also remains in the QStash DLQ for a limited retention window, so **Postgres is the durable failure record**. The dashboard offers "Retry failed chunks".
+* **Final failure:** after QStash exhausts retries, it calls `/internal/jobs/chunk-failed`. The handler marks the chunk `FAILED`, marks unsent recipients `FAILED` with the last error, and updates counters. A copy also remains in the QStash DLQ for a limited retention window, so **Postgres is the durable failure record**. The dashboard offers "Retry failed chunks" (`POST /campaigns/:id/retry-failed`): it republishes `FAILED` chunks under `epoch + 1` with their frozen `send_set` and the same Resend key, only if the chunk's first attempt was less than 23 hours ago (Resend keeps idempotency keys for 24 hours); older chunks are left for operator review.
 
 ### 3.6 Webhook Processing
 Unchanged in purpose, with these refinements for serverless:

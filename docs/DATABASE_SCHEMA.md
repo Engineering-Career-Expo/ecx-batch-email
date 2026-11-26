@@ -153,7 +153,7 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 | `from_email` | `text` | `NOT NULL`, `CHECK (from_email = lower(from_email))` | Sender address. Domain is verified against `ALLOWED_SENDER_DOMAINS` release gate. |
 | `reply_to_email` | `text` | `NULL` | Routes replies to a designated coordinator. |
 | `chunk_size` | `integer` | `NOT NULL DEFAULT 100`, `CHECK (chunk_size BETWEEN 1 AND 100)` | Resend's batch endpoint maximum is 100. |
-| `epoch` | `integer` | `NOT NULL DEFAULT 0` | Incremented on Resume; part of QStash dedup ID (`chunk_{id}_e{epoch}`) so retries are not dropped. |
+| `epoch` | `integer` | `NOT NULL DEFAULT 0` | The campaign's current epoch. Incremented on every Resume and every Retry-failed; the chunks republished by that action are set to the new value. Part of the QStash dedup IDs (`chunk_{id}_e{epoch}` and `watchdog_{campaignId}_e{epoch}`) so republished messages are not dropped. |
 | `test_sent_at` | `timestamptz` | `NULL` | Pre-flight requirement: a successful test send must exist before dispatch. |
 | `test_sent_by` | `uuid` | `FK users.id`, `NULL` | Accountability for test-send execution. |
 | `test_template_version_id`| `uuid` | `FK template_versions.id`, `NULL` | Version tested; must equal `template_version_id` to prevent dispatch of untested edits. |
@@ -165,17 +165,11 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 | `complained_count` | `integer` | `NOT NULL DEFAULT 0` | Spam complaint monitoring. |
 | `suppressed_count` | `integer` | `NOT NULL DEFAULT 0` | Recipients skipped at send time; feeds the suppression metric card. |
 | `failed_count` | `integer` | `NOT NULL DEFAULT 0` | Feeds the "Needs attention" card. |
-| `cancelled_count` | `integer` | `NOT NULL DEFAULT 0` | Accounts for every recipient after Cancel so counters add up. |
-| `pause_reason` | `text` | `NULL` | Distinguishes user Pause from `PAUSED_ERROR` (e.g., 'Resend 401') so the UI instructs what to fix. |
 | `last_error` | `text` | `NULL` | Latest systemic failure message shown on the campaign monitor. |
-| `watchdog_message_id`| `text` | `NULL` | QStash message ID of the active self-rescheduling watchdog. |
 | `dispatched_by` | `uuid` | `FK users.id`, `NULL` | User who clicked Launch. |
 | `dispatched_at` | `timestamptz` | `NULL` | Mass dispatch start time; used for throughput measurement. |
 | `paused_by` | `uuid` | `FK users.id`, `NULL` | User who clicked Pause (`NULL` indicates automated system pause). |
-| `paused_at` | `timestamptz` | `NULL` | Drives the 'Finishing in-flight batch...' UI status. |
 | `cancelled_by` | `uuid` | `FK users.id`, `NULL` | User who cancelled the campaign. |
-| `cancelled_at` | `timestamptz` | `NULL` | Cancellation timestamp. |
-| `completed_at` | `timestamptz` | `NULL` | Timestamp when all chunks reached terminal states. |
 | `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Record creation timestamp. |
 | `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Last update timestamp. |
 
@@ -183,6 +177,18 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 - Partial index on `(status) WHERE status IN ('SENDING', 'PAUSED', 'PAUSED_ERROR')` for fast watchdog scans.
 - Index on `(created_by, created_at DESC)` for user dashboard views.
 - Watchdog reconciles counters against `grouped COUNT(*)` over `campaign_recipients`.
+
+**Deferred columns (documented, not yet in `schema.ts`):** nothing in the API writes these today, so they are left out of the schema for now. Add them in a schema-only PR (via Mary) when the feature that needs them is built.
+
+| Field | Type | Constraints | Why it is necessary | Needed when |
+| :--- | :--- | :--- | :--- | :--- |
+| `cancelled_count` | `integer` | `NOT NULL DEFAULT 0` | Accounts for every recipient after Cancel so counters add up. | a campaign counter for cancelled recipients is wanted (today they can be counted from `campaign_recipients`) |
+| `pause_reason` | `text` | `NULL` | Distinguishes user Pause from `PAUSED_ERROR` (e.g., 'Resend 401') so the UI instructs what to fix. | the send-chunk handler pauses a campaign on a systemic error (`PAUSED_ERROR`) |
+| `watchdog_message_id`| `text` | `NULL` | QStash message ID of the active self-rescheduling watchdog. | the watchdog should track or cancel its own pending message (today it dedups on `watchdog_{campaignId}_e{epoch}`) |
+| `paused_at` | `timestamptz` | `NULL` | Drives the 'Finishing in-flight batch...' UI status. | the dashboard needs a pause timestamp (today in-flight chunks are counted from `lease_until`) |
+| `cancelled_at` | `timestamptz` | `NULL` | Cancellation timestamp. | the dashboard needs a cancellation timestamp (today `updated_at` is the closest value) |
+| `completed_at` | `timestamptz` | `NULL` | Timestamp when all chunks reached terminal states. | the watchdog marks a campaign `COMPLETED` or `COMPLETED_WITH_ERRORS` |
+
 
 ---
 

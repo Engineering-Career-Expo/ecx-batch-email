@@ -58,6 +58,7 @@ Before any broadcast is queued, the public endpoint `POST /api/v1/campaigns/:id/
 3. **Verified Test-Send Lock:**
    - `campaigns.test_sent_at` must not be `NULL`.
    - `campaigns.test_template_version_id` must match `campaigns.template_version_id`. If a template is revised after testing, the lock resets and forces a new test send.
+   - `POST /api/v1/campaigns/:id/test-send` sets all three of `test_sent_at`, `test_sent_by` and `test_template_version_id` once the email is accepted by Resend. It takes no recipient: the email always goes to the caller's own inbox, with a `[TEST]` subject prefix and an unsubscribe link signed for the caller, never for a real recipient.
 4. **DNS Deliverability Release Gate:**
    - Production broadcasts under `@ecx.com.ng` must verify that SPF, DKIM, and DMARC (`v=DMARC1; p=none`) pass on GO54 (configured via `ALLOWED_SENDER_DOMAINS` and `DNS_RELEASE_GATE_PASSED`).
 
@@ -75,7 +76,7 @@ Once preconditions pass, the dispatch process initiates a single database transa
 3. **Chunk Creation:** For each chunk, a row is inserted into `dispatch_chunks` with status `PLANNED` and a sequential index `chunk_index`:
    - `(campaign_id, chunk_index)` is unique, ensuring re-planning cannot duplicate chunks.
    - `idempotency_key` is calculated as `ecx/{campaignId}/chunk-{chunkId}`.
-4. **Campaign State Lock:** The campaign status transitions from `DRAFT` to `SENDING`, setting `dispatched_at = now()`.
+4. **Campaign State Lock:** The campaign status transitions from `DRAFT` to `SENDING`, setting `dispatched_at = now()` and `dispatched_by = user.id`.
 
 ---
 
@@ -303,28 +304,35 @@ flowchart TD
 
 ### 6.1 Pause Campaign
 1. User clicks **Pause** in the dashboard $\rightarrow$ `POST /api/v1/campaigns/:id/pause`.
-2. Database sets `campaigns.status = 'PAUSED'`, `paused_at = now()`, `paused_by = user.id`.
+2. Database sets `campaigns.status = 'PAUSED'` and `paused_by = user.id`.
 3. In-flight chunks currently executing inside their 120-second lease finish sending.
 4. Queued QStash messages arriving after the pause see the gate in Step 3 of the handler, update their status to `HELD`, and return HTTP 200 (consuming the message to prevent retry backoff accumulation).
-5. The dashboard displays *"Finishing in-flight batch..."* until active leases expire or commit.
+5. The dashboard displays *"Finishing in-flight batch..."* while any chunk is `SENDING` with an unexpired `lease_until`.
 
 ### 6.2 Resume Campaign
 1. User clicks **Resume** $\rightarrow$ `POST /api/v1/campaigns/:id/resume`.
-2. Database sets `campaigns.status = 'SENDING'`, `epoch = epoch + 1`.
-3. The API queries all chunks in `HELD` status for the campaign.
-4. Chunks are re-published to QStash using the incremented epoch in the deduplication key:
+2. In one transaction that first locks the campaign row, the database sets `campaigns.status = 'SENDING'` and `epoch = epoch + 1`.
+3. The API resets every `HELD` chunk, and any `PLANNED` chunk that a pause stopped before it was published, to `PLANNED` under the new epoch. `QUEUED` and `RETRY` chunks keep their live QStash messages, which now pass the gate.
+4. Chunks are re-published to QStash, after the transaction commits, using the incremented epoch in the deduplication key:
    - `Upstash-Deduplication-Id: chunk_{chunkId}_e{newEpoch}`
    - *Note:* The Resend `Idempotency-Key` remains `ecx/{campaignId}/chunk-{chunkId}`, guaranteeing that even if a previously held chunk partially sent, Resend will not send duplicate emails.
 5. Watchdog message is re-published.
 
 ### 6.3 Cancel Campaign
 1. User clicks **Cancel** $\rightarrow$ `POST /api/v1/campaigns/:id/cancel`.
-2. Database sets `campaigns.status = 'CANCELLED'`.
-3. Recipients still in `PENDING` transition to `CANCELLED`.
+2. Database sets `campaigns.status = 'CANCELLED'` and `cancelled_by = user.id`.
+3. Recipients still in `PENDING` transition to `CANCELLED`. Chunks in `PLANNED`, `QUEUED`, `RETRY` or `HELD`, and chunks in `SENDING` whose lease has expired, become `CANCELLED`. A chunk still inside its lease finishes, and its commit marks its recipients `SENT` by ID, even if cancel already set them to `CANCELLED`, because the email really went out.
 4. The API issues best-effort cancellation calls to QStash using stored `qstash_message_id` values.
 5. Even if QStash cancellation fails or messages are already in flight, the database state gate (`Step 3`) halts all queued executions.
 
-### 6.4 Global Emergency Kill Switch
+### 6.4 Retry Failed Chunks
+1. User clicks **Retry failed chunks** $\rightarrow$ `POST /api/v1/campaigns/:id/retry-failed`. The campaign must be `SENDING` or `COMPLETED_WITH_ERRORS`; a paused campaign must be resumed first, otherwise the republished chunks would only be marked `HELD`.
+2. In one transaction that first locks the campaign row, only `FAILED` chunks whose `first_attempt_at` is less than 23 hours ago are selected. Resend keeps an idempotency key for 24 hours, and a failed chunk may already have partly sent, so older chunks are skipped and left for operator review. `NEEDS_REVIEW` chunks are never touched.
+3. The database sets `epoch = epoch + 1`. Each selected chunk returns to `PLANNED` under the new epoch with `attempt_count`, `lease_until` and `qstash_message_id` cleared. `first_attempt_at` and `send_set` are kept, so the retry re-sends exactly the frozen payload under the same Resend key.
+4. The chunk's `FAILED` recipients return to `PENDING`, `campaigns.failed_count` is reduced by the same number, and the campaign returns to `SENDING`.
+5. After commit, the watchdog is re-armed and the `PLANNED` chunks are published.
+
+### 6.5 Global Emergency Kill Switch
 If Resend account limits are compromised or an organization-wide incident occurs:
 1. Administrator pauses the QStash Flow-Control key `resend-global`:
    ```bash
@@ -355,6 +363,7 @@ flowchart LR
 ```
 
 - **Zero Idle Cost:** The watchdog message only exists while a campaign is actively in `SENDING` status. Once all chunks reach terminal states (`SENT`, `FAILED`, `CANCELLED`, `NEEDS_REVIEW`), the watchdog stops re-scheduling itself.
+- **Dedup and re-arming:** the watchdog's deduplication ID is `watchdog_{campaignId}_e{epoch}`. Re-running a half-failed dispatch at the same epoch is therefore dropped as a duplicate by QStash, even if the original watchdog has already fired. For that reason the watchdog re-publishes itself on every run while chunks are still in flight, and does not rely on dispatch to re-arm it.
 - **Safety Net Schedule:** A single low-frequency QStash Schedule (hourly) runs system-wide to revive any campaign whose watchdog message was lost.
 
 ---
