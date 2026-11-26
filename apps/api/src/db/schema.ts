@@ -1,5 +1,6 @@
 import { pgTable, uuid, text, integer, boolean, timestamp, pgEnum, jsonb, index, uniqueIndex, check } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
+
 export const userRoleEnum = pgEnum('user_role', ['ADMIN', 'CHAIRPERSON', 'TRACK_LEAD']);
 export const campaignStatusEnum = pgEnum('campaign_status', ['DRAFT', 'SENDING', 'PAUSED', 'PAUSED_ERROR', 'COMPLETED', 'COMPLETED_WITH_ERRORS', 'CANCELLED']);
 export const recipientStatusEnum = pgEnum('recipient_status', ['PENDING', 'SENT', 'DELIVERED', 'BOUNCED', 'COMPLAINED', 'SUPPRESSED', 'FAILED', 'CANCELLED']);
@@ -35,7 +36,6 @@ export const tracks = pgTable('tracks', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-
 export const templates = pgTable('templates', {
   id: uuid('id').primaryKey().defaultRandom(),
   trackId: uuid('track_id').references(() => tracks.id, { onDelete: 'set null' }),
@@ -66,9 +66,17 @@ export const campaigns = pgTable('campaigns', {
   name: text('name').notNull(),
   templateVersionId: uuid('template_version_id').references(() => templateVersions.id, { onDelete: 'restrict' }).notNull(),
   status: campaignStatusEnum('status').notNull().default('DRAFT'),
+  epoch: integer('epoch').notNull().default(0),
   totalRecipients: integer('total_recipients').notNull().default(0),
   sentCount: integer('sent_count').notNull().default(0),
   failedCount: integer('failed_count').notNull().default(0),
+  testSentAt: timestamp('test_sent_at', { withTimezone: true }),
+  testSentBy: uuid('test_sent_by').references(() => users.id, { onDelete: 'set null' }),
+  testTemplateVersionId: uuid('test_template_version_id').references(() => templateVersions.id, { onDelete: 'set null' }),
+  dispatchedBy: uuid('dispatched_by').references(() => users.id, { onDelete: 'set null' }),
+  dispatchedAt: timestamp('dispatched_at', { withTimezone: true }),
+  pausedBy: uuid('paused_by').references(() => users.id, { onDelete: 'set null' }),
+  cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'set null' }),
   createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
