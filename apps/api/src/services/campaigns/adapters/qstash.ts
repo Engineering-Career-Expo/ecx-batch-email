@@ -1,5 +1,5 @@
 import { Client } from "@upstash/qstash";
-import { ROUTES } from "../../../config/constants.js";
+import { LEASE_CONFIG, QSTASH_CONFIG, ROUTES } from "../../../config/constants.js";
 import { env } from "../../../config/env.js";
 import { logger } from "../../../lib/logger.js";
 import type {
@@ -17,24 +17,19 @@ import type {
  */
 
 /**
- * Message settings, exactly as specified by DISPATCH_FLOW.md s2 "Required
- * QStash Request Headers" (and PRD v2 s3.2 / s3.3 step 4). The watchdog delay
- * is DISPATCH_FLOW.md s6 ("Publish Watchdog with Delay: 60s").
+ * Message settings come from QSTASH_CONFIG and LEASE_CONFIG in
+ * config/constants.ts (DISPATCH_FLOW.md s2 "Required QStash Request Headers",
+ * s7 watchdog delay). Only the flow-control key is defined here.
+ *
+ * One key for every campaign: the limit protects the single Resend account,
+ * so concurrent campaigns share one budget rather than each getting their own.
  */
-export const DISPATCH_MESSAGE_SETTINGS = {
-  /**
-   * One key for every campaign. The limit protects the single Resend account,
-   * so concurrent campaigns share one budget rather than each getting their own.
-   */
-  FLOW_CONTROL: { key: "resend-global", rate: 2, period: "1s", parallelism: 3 },
-  /** Also QStash's free-plan maximum (PRD v2 s11); a higher value fails the publish there. */
-  RETRIES: 3,
-  RETRY_DELAY: "max(2000, pow(2, retried) * 2000)",
-  TIMEOUT_SECONDS: 60,
-  WATCHDOG_DELAY_SECONDS: 60,
-} as const;
+export const FLOW_CONTROL_KEY = "resend-global";
 
-export const FLOW_CONTROL_KEY = DISPATCH_MESSAGE_SETTINGS.FLOW_CONTROL.key;
+const FLOW = QSTASH_CONFIG.FLOW_CONTROL;
+
+/** A fresh object per message, so no caller can mutate a shared one. */
+const flowControl = () => ({ key: FLOW_CONTROL_KEY, rate: FLOW.RATE, period: FLOW.PERIOD, parallelism: FLOW.PARALLELISM });
 
 /** Messages per QStash batch request and per cancel request. */
 export const QSTASH_BATCH_LIMIT = 100;
@@ -70,7 +65,7 @@ export interface QStashJsonRequest {
   timeout: number;
   delay?: number;
   failureCallback?: string;
-  flowControl?: { key: string; rate: number; period: "1s"; parallelism: number };
+  flowControl?: { key: string; rate: number; period: typeof FLOW.PERIOD; parallelism: number };
 }
 
 export interface QStashPublishResult {
@@ -104,31 +99,29 @@ function assertEpoch(epoch: number): void {
 
 export function chunkMessage(campaignId: string, chunk: PublishableChunk): QStashJsonRequest {
   assertEpoch(chunk.epoch);
-  const settings = DISPATCH_MESSAGE_SETTINGS;
   return {
     url: sendChunkUrl(),
     // IDs only: recipient data never transits QStash (DISPATCH_FLOW s2).
     body: { campaignId, chunkId: chunk.id },
     deduplicationId: chunkDeduplicationId(chunk.id, chunk.epoch),
-    retries: settings.RETRIES,
-    retryDelay: settings.RETRY_DELAY,
-    timeout: settings.TIMEOUT_SECONDS,
+    retries: QSTASH_CONFIG.RETRY_COUNT,
+    retryDelay: QSTASH_CONFIG.RETRY_DELAY_EXPRESSION,
+    timeout: QSTASH_CONFIG.HTTP_TIMEOUT_SECONDS,
     failureCallback: chunkFailedUrl(),
-    flowControl: { ...settings.FLOW_CONTROL },
+    flowControl: flowControl(),
   };
 }
 
 export function watchdogMessage(campaignId: string, epoch: number): QStashJsonRequest {
   assertEpoch(epoch);
-  const settings = DISPATCH_MESSAGE_SETTINGS;
   return {
     url: watchdogUrl(),
     body: { campaignId, epoch },
     deduplicationId: watchdogDeduplicationId(campaignId, epoch),
-    delay: settings.WATCHDOG_DELAY_SECONDS,
-    retries: settings.RETRIES,
-    retryDelay: settings.RETRY_DELAY,
-    timeout: settings.TIMEOUT_SECONDS,
+    delay: LEASE_CONFIG.WATCHDOG_DELAY_SECONDS,
+    retries: QSTASH_CONFIG.RETRY_COUNT,
+    retryDelay: QSTASH_CONFIG.RETRY_DELAY_EXPRESSION,
+    timeout: QSTASH_CONFIG.HTTP_TIMEOUT_SECONDS,
     // No flow control: the watchdog never calls Resend, and it must not queue
     // behind a backlog of chunk deliveries on the shared key.
   };

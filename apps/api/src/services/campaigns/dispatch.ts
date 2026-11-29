@@ -4,7 +4,7 @@ import { campaigns } from "../../db/schema.js";
 import { ConflictError, NotFoundError, PublicError } from "../../lib/errors.js";
 import { CHUNK_SIZE, planCampaignChunks } from "../ingestion/chunk-planner.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
-import { DISPATCH_MESSAGE_SETTINGS } from "./adapters/qstash.js";
+import { QSTASH_CONFIG } from "../../config/constants.js";
 import { isSenderDomainAllowed } from "./control-config.js";
 import type { ControlDeps, ControlSettings, Database, TestSendStore } from "./ports.js";
 import { publishPlannedChunks } from "./publish-planned.js";
@@ -43,9 +43,20 @@ const conflict = (reason: DispatchConflictReason, message: string, extra: Record
 /** PRD v2 s2: target p95 send-chunk duration, including cold start. */
 export const HANDLER_P95_SECONDS = 15;
 
-/** DISPATCH_FLOW s2 flow control, period "1s". */
-const FLOW = DISPATCH_MESSAGE_SETTINGS.FLOW_CONTROL;
-const FLOW_PERIOD_SECONDS = 1;
+const FLOW = QSTASH_CONFIG.FLOW_CONTROL;
+
+/**
+ * QStash period strings ("1s", "2m", "1h") in seconds. Throws at import on any
+ * other form, so a constants change can never silently skew the ETA.
+ */
+export function periodSeconds(period: string): number {
+  const match = /^(\d+)([smh])$/.exec(period);
+  if (!match) throw new Error(`Unsupported QStash flow-control period: ${period}`);
+  const unit = { s: 1, m: 60, h: 3600 }[match[2] as "s" | "m" | "h"];
+  return Number(match[1]) * unit;
+}
+
+const FLOW_PERIOD_SECONDS = periodSeconds(FLOW.PERIOD);
 
 /**
  * Time to drain `chunks` messages through the shared flow-control key. Two
@@ -56,8 +67,8 @@ const FLOW_PERIOD_SECONDS = 1;
  */
 export function estimateSeconds(chunks: number): number {
   if (!Number.isFinite(chunks) || chunks <= 0) return 0;
-  const rateBound = (chunks / FLOW.rate) * FLOW_PERIOD_SECONDS;
-  const concurrencyBound = (chunks * HANDLER_P95_SECONDS) / FLOW.parallelism;
+  const rateBound = (chunks / FLOW.RATE) * FLOW_PERIOD_SECONDS;
+  const concurrencyBound = (chunks * HANDLER_P95_SECONDS) / FLOW.PARALLELISM;
   return Math.ceil(Math.max(rateBound, concurrencyBound));
 }
 

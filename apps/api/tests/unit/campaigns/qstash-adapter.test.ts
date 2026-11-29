@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import type { Client } from "@upstash/qstash";
+import { LEASE_CONFIG, QSTASH_CONFIG } from "../../../src/config/constants.js";
 import { env } from "../../../src/config/env.js";
 import {
   FLOW_CONTROL_KEY,
@@ -49,18 +50,23 @@ describe("chunkMessage", () => {
   const campaignId = randomUUID();
   const chunkId = randomUUID();
 
-  // Literal values from DISPATCH_FLOW.md s2 "Required QStash Request Headers".
-  it("matches the DISPATCH_FLOW s2 contract", () => {
+  // Settings come from config/constants.ts, the single source of truth.
+  it("builds the DISPATCH_FLOW s2 message from QSTASH_CONFIG", () => {
     const message = chunkMessage(campaignId, { id: chunkId, epoch: 3 });
     expect(message).toEqual({
       url: `${env.APP_BASE_URL}/internal/jobs/send-chunk`,
       body: { campaignId, chunkId },
       deduplicationId: `chunk_${chunkId}_e3`,
-      retries: 3,
-      retryDelay: "max(2000, pow(2, retried) * 2000)",
-      timeout: 60,
+      retries: QSTASH_CONFIG.RETRY_COUNT,
+      retryDelay: QSTASH_CONFIG.RETRY_DELAY_EXPRESSION,
+      timeout: QSTASH_CONFIG.HTTP_TIMEOUT_SECONDS,
       failureCallback: `${env.APP_BASE_URL}/internal/jobs/chunk-failed`,
-      flowControl: { key: "resend-global", rate: 2, period: "1s", parallelism: 3 },
+      flowControl: {
+        key: "resend-global",
+        rate: QSTASH_CONFIG.FLOW_CONTROL.RATE,
+        period: QSTASH_CONFIG.FLOW_CONTROL.PERIOD,
+        parallelism: QSTASH_CONFIG.FLOW_CONTROL.PARALLELISM,
+      },
     });
   });
 
@@ -155,8 +161,8 @@ describe("qstashChunkPublisher", () => {
 });
 
 describe("qstashWatchdogScheduler", () => {
-  // DISPATCH_FLOW.md s6: "Publish Watchdog with Delay: 60s".
-  it("publishes a 60s-delayed, deduplicated watchdog with no flow control", async () => {
+  // Delay from LEASE_CONFIG (DISPATCH_FLOW.md s7: "Publish Watchdog with Delay: 60s").
+  it("publishes a delayed, deduplicated watchdog with no flow control", async () => {
     const { api } = fakeApi();
     const campaignId = randomUUID();
 
@@ -167,10 +173,10 @@ describe("qstashWatchdogScheduler", () => {
       url: `${env.APP_BASE_URL}/internal/jobs/watchdog`,
       body: { campaignId, epoch: 2 },
       deduplicationId: `watchdog_${campaignId}_e2`,
-      delay: 60,
-      retries: 3,
-      retryDelay: "max(2000, pow(2, retried) * 2000)",
-      timeout: 60,
+      delay: LEASE_CONFIG.WATCHDOG_DELAY_SECONDS,
+      retries: QSTASH_CONFIG.RETRY_COUNT,
+      retryDelay: QSTASH_CONFIG.RETRY_DELAY_EXPRESSION,
+      timeout: QSTASH_CONFIG.HTTP_TIMEOUT_SECONDS,
     });
   });
 
