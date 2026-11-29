@@ -9,7 +9,7 @@ import { databaseAvailable } from "../helpers/db.js";
 
 const available = await databaseAvailable();
 const f = createControlPlaneFixtures("lifecycle");
-const { ids } = f;
+const { ids, principals } = f;
 const sql = f.sql;
 
 type Action = "pause" | "resume" | "cancel" | "retry-failed" | "dispatch";
@@ -113,6 +113,17 @@ describe.skipIf(!available)("campaign lifecycle: pause, resume, cancel, retry-fa
       expect(h.deps.canceller.cancelMessages).not.toHaveBeenCalled();
       // Chunks are left for the handler's gate to mark HELD.
       expect((await f.chunksOf(c.id)).map((ch) => ch.status)).toEqual(["SENDING", "SENDING", "QUEUED", "QUEUED"]);
+      expect((await f.auditOf(c.id))!.paused_by).toBe(principals.admin.id);
+    });
+
+    it("keeps the first pauser when a repeat pause changes nothing", async () => {
+      const h = f.harness();
+      const c = await dispatched(h, 50);
+
+      expect((await call(h.app, c.id, "pause", "lead")).body.changed).toBe(true);
+      expect((await call(h.app, c.id, "pause", "admin")).body.changed).toBe(false);
+
+      expect((await f.auditOf(c.id))!.paused_by).toBe(principals.lead.id);
     });
 
     it("is idempotent on PAUSED and leaves PAUSED_ERROR as it is", async () => {
@@ -310,6 +321,7 @@ describe.skipIf(!available)("campaign lifecycle: pause, resume, cancel, retry-fa
       expect(await recipientStatus(sent.recipient_ids)).toEqual(new Set(["SENT"]));
       expect(await f.recipientStatuses(c.id)).toEqual({ SENT: 100, CANCELLED: 250 });
       expect(await f.campaignStatus(c.id)).toBe("CANCELLED");
+      expect((await f.auditOf(c.id))!.cancelled_by).toBe(principals.admin.id);
     });
 
     it("still cancels when deleting the queued messages fails", async () => {
@@ -323,15 +335,16 @@ describe.skipIf(!available)("campaign lifecycle: pause, resume, cancel, retry-fa
       expect(await f.campaignStatus(c.id)).toBe("CANCELLED");
     });
 
-    it("is idempotent", async () => {
+    it("is idempotent, and keeps the first canceller", async () => {
       const h = f.harness();
       const c = await dispatched(h, 50);
-      expect((await call(h.app, c.id, "cancel")).body.changed).toBe(true);
+      expect((await call(h.app, c.id, "cancel", "lead")).body.changed).toBe(true);
 
-      const again = await call(h.app, c.id, "cancel");
+      const again = await call(h.app, c.id, "cancel", "admin");
       expect(again.status).toBe(200);
       expect(again.body).toMatchObject({ changed: false, cancelledChunks: 0, cancelledRecipients: 0 });
       expect(h.deps.canceller.cancelMessages).toHaveBeenCalledTimes(1);
+      expect((await f.auditOf(c.id))!.cancelled_by).toBe(principals.lead.id);
     });
 
     it("cancels a DRAFT campaign, and nothing can be dispatched or resumed afterwards", async () => {

@@ -15,8 +15,9 @@ import { countChunks, currentEpoch, type ChunkStatus } from "./queries.js";
  * decision is made on the status it then changes. QStash is only called after
  * commit, and every republish goes through publishPlannedChunks.
  *
- * There are no paused_by / cancelled_by columns; the structured log line each
- * transition writes is the audit record.
+ * Who acted is written in the same transaction as the change: dispatched_by /
+ * dispatched_at (dispatch.ts), paused_by and cancelled_by. Each transition also
+ * writes a structured log line with the detail the columns do not carry.
  */
 
 export const LIFECYCLE_CONFLICT = {
@@ -49,8 +50,11 @@ async function lockCampaign(tx: Transaction, campaignId: string): Promise<Campai
   return row.status;
 }
 
-async function setStatus(tx: Transaction, campaignId: string, status: CampaignStatus): Promise<void> {
-  await tx.update(campaigns).set({ status, updatedAt: sql`now()` }).where(eq(campaigns.id, campaignId));
+type CampaignAudit = Pick<typeof campaigns.$inferInsert, "pausedBy" | "cancelledBy">;
+
+/** Status change plus its audit column, in one statement on the locked row. */
+async function setStatus(tx: Transaction, campaignId: string, status: CampaignStatus, audit: CampaignAudit = {}): Promise<void> {
+  await tx.update(campaigns).set({ status, ...audit, updatedAt: sql`now()` }).where(eq(campaigns.id, campaignId));
 }
 
 /** Chunks a handler is executing right now: the "Finishing in-flight batch..." count. */
@@ -127,7 +131,7 @@ export async function pauseCampaign(
     const current = await lockCampaign(tx, campaignId);
     if (current === "PAUSED" || current === "PAUSED_ERROR") return { status: current, changed: false };
     if (current !== "SENDING") throw invalidStatus("paused", current);
-    await setStatus(tx, campaignId, "PAUSED");
+    await setStatus(tx, campaignId, "PAUSED", { pausedBy: user.id });
     return { status: "PAUSED" as const, changed: true };
   });
 
@@ -262,7 +266,7 @@ export async function cancelCampaign(
     if (current === "CANCELLED") return null;
     if (current === "COMPLETED" || current === "COMPLETED_WITH_ERRORS") throw invalidStatus("cancelled", current);
 
-    await setStatus(tx, campaignId, "CANCELLED");
+    await setStatus(tx, campaignId, "CANCELLED", { cancelledBy: user.id });
 
     const chunks = await tx
       .update(dispatchChunks)

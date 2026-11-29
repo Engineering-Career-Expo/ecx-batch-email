@@ -214,6 +214,12 @@ export function createControlPlaneFixtures(label: string) {
     `;
   }
 
+  /** Who dispatched, paused and cancelled a campaign. */
+  const auditOf = async (campaignId: string) =>
+    (await sql<{ dispatched_by: string | null; dispatched_at: Date | null; paused_by: string | null; cancelled_by: string | null }[]>`
+      select dispatched_by, dispatched_at, paused_by, cancelled_by from campaigns where id = ${campaignId}
+    `)[0];
+
   /** The test-send columns of a campaign. */
   const testSendOf = async (campaignId: string) =>
     (await sql<{ test_sent_at: Date | null; test_sent_by: string | null; test_template_version_id: string | null }[]>`
@@ -237,5 +243,6 @@ export function createControlPlaneFixtures(label: string) {
     harness,
     markTested,
     testSendOf,
+    auditOf,
   };
 }

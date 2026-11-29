@@ -153,6 +153,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     expect(await f.campaignStatus(campaign.id)).toBe("DRAFT");
     expect(await f.chunksOf(campaign.id)).toHaveLength(0);
     expect(await f.recipientStatuses(campaign.id)).toEqual({ PENDING: 3 });
+    expect(await f.auditOf(campaign.id)).toMatchObject({ dispatched_by: null, dispatched_at: null });
     expect(publisher.publishCampaignChunks).not.toHaveBeenCalled();
   });
 
@@ -221,6 +222,41 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
       vi.mocked(publisher.publishCampaignChunks).mock.invocationCallOrder[0]!
     );
     expect(await f.campaignStatus(campaign.id)).toBe("SENDING");
+
+    const audit = await f.auditOf(campaign.id);
+    expect(audit).toMatchObject({ dispatched_by: principals.admin.id, paused_by: null, cancelled_by: null });
+    expect(audit!.dispatched_at).toBeInstanceOf(Date);
+  });
+
+  it("records the track lead who dispatched", async () => {
+    const { app } = f.harness();
+    const campaign = await f.createCampaign();
+    await f.markTested(campaign.id);
+
+    expect((await dispatch(app, campaign.id, "lead")).status).toBe(202);
+    expect((await f.auditOf(campaign.id))!.dispatched_by).toBe(principals.lead.id);
+  });
+
+  it("keeps the original dispatcher when a dispatch is retried after a partial publish", async () => {
+    let fail = true;
+    const { publisher: ok } = okPublisher();
+    const publisher: ChunkPublisher = {
+      publishCampaignChunks: vi.fn(async (id: string, chunks: readonly PublishableChunk[]) => {
+        if (fail) throw new Error("QStash 503");
+        return ok.publishCampaignChunks(id, chunks);
+      }),
+    };
+    const { app } = f.harness({ publisher });
+    const campaign = await f.createCampaign();
+    await f.markTested(campaign.id);
+
+    expect((await dispatch(app, campaign.id, "lead")).status).toBe(503);
+    const first = (await f.auditOf(campaign.id))!;
+    expect(first.dispatched_by).toBe(principals.lead.id);
+
+    fail = false;
+    expect((await dispatch(app, campaign.id, "admin")).status).toBe(202);
+    expect(await f.auditOf(campaign.id)).toMatchObject({ dispatched_by: principals.lead.id, dispatched_at: first.dispatched_at });
   });
 
   it("refuses a second dispatch once everything is queued", async () => {

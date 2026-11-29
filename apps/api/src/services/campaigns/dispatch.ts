@@ -182,13 +182,14 @@ async function planAndLaunch(
 
     await tx
       .update(campaigns)
-      .set({ status: "SENDING", updatedAt: sql`now()` })
+      .set({ status: "SENDING", dispatchedBy: user.id, dispatchedAt: sql`now()`, updatedAt: sql`now()` })
       .where(and(eq(campaigns.id, campaignId), eq(campaigns.status, "DRAFT")));
 
     return { ...result, templateVersionId: locked.templateVersionId };
   });
 
-  // No dispatched_by/at columns: the structured log is the audit record.
+  // dispatched_by / dispatched_at were written in the transaction; the log
+  // line carries the planning detail the columns do not.
   log.info(
     {
       event: "campaign.dispatched",
