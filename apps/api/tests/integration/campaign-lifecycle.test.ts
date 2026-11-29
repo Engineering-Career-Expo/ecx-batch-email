@@ -324,6 +324,32 @@ describe.skipIf(!available)("campaign lifecycle: pause, resume, cancel, retry-fa
       expect((await f.auditOf(c.id))!.cancelled_by).toBe(principals.admin.id);
     });
 
+    it("cancels SENDING chunks whose lease has expired, but not those still inside it", async () => {
+      const h = f.harness();
+      const c = await dispatched(h);
+      const [expired, live, queued, sent] = four(c.chunks);
+      await setChunk(expired, "SENDING", { leaseSeconds: -30 });
+      await setChunk(live, "SENDING", { leaseSeconds: 90 });
+      await setChunk(sent, "SENT");
+
+      const res = await call(h.app, c.id, "cancel");
+
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ changed: true, cancelledChunks: 2, inFlightChunks: 1 });
+      expect(h.deps.canceller.cancelMessages).toHaveBeenCalledWith(
+        expect.arrayContaining([expired.qstash_message_id, queued.qstash_message_id])
+      );
+      expect(vi.mocked(h.deps.canceller.cancelMessages).mock.calls[0]![0]).not.toContain(live.qstash_message_id);
+
+      const after = await chunkById(c.id);
+      expect(after.get(expired.id)!.status).toBe("CANCELLED");
+      expect(after.get(live.id)!.status).toBe("SENDING");
+      expect(after.get(queued.id)!.status).toBe("CANCELLED");
+      expect(after.get(sent.id)!.status).toBe("SENT");
+      const [lease] = await sql`select lease_until from dispatch_chunks where id = ${expired.id}`;
+      expect(lease!.lease_until).toBeNull();
+    });
+
     it("still cancels when deleting the queued messages fails", async () => {
       const h = f.harness({ canceller: { cancelMessages: vi.fn(async () => Promise.reject(new Error("QStash down"))) } });
       const c = await dispatched(h, 50);

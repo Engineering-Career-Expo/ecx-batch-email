@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, lt, or, sql } from "drizzle-orm";
 import type { Logger } from "pino";
 import { campaignRecipients, campaigns, dispatchChunks } from "../../db/schema.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
@@ -250,10 +250,28 @@ export interface CancelResult {
 const CANCELLABLE_CHUNKS = ["PLANNED", "QUEUED", "RETRY", "HELD"] as const satisfies readonly ChunkStatus[];
 
 /**
+ * What cancel takes: every unstarted chunk, plus SENDING chunks whose lease has
+ * expired (DISPATCH_FLOW s6.3 step 3). An expired lease means the handler that
+ * claimed the chunk is gone (the lease outlasts the handler timeout), so
+ * nothing will commit it. Left alone, it would stay SENDING and could be
+ * reclaimed later. A chunk still inside its lease is left to finish.
+ */
+const cancellableChunk = (campaignId: string) =>
+  and(
+    eq(dispatchChunks.campaignId, campaignId),
+    or(
+      inArray(dispatchChunks.status, [...CANCELLABLE_CHUNKS]),
+      and(eq(dispatchChunks.status, "SENDING"), lt(dispatchChunks.leaseUntil, sql`now()`))
+    )
+  );
+
+/**
  * DRAFT / SENDING / PAUSED / PAUSED_ERROR -> CANCELLED. Recipients still
- * PENDING become CANCELLED (DISPATCH_FLOW s6.3 step 3). A chunk mid-send keeps
- * its lease and its commit marks its recipients SENT by id, which is the true
- * outcome. Queued messages are deleted from QStash after commit, best effort.
+ * PENDING become CANCELLED (DISPATCH_FLOW s6.3 step 3), and so do unstarted
+ * chunks and SENDING chunks whose lease has expired. A chunk still inside its
+ * lease finishes, and its commit marks its recipients SENT by id, which is the
+ * true outcome. Queued messages are deleted from QStash after commit, best
+ * effort.
  */
 export async function cancelCampaign(
   campaignId: string,
@@ -270,8 +288,8 @@ export async function cancelCampaign(
 
     const chunks = await tx
       .update(dispatchChunks)
-      .set({ status: "CANCELLED", updatedAt: sql`now()` })
-      .where(and(eq(dispatchChunks.campaignId, campaignId), inArray(dispatchChunks.status, [...CANCELLABLE_CHUNKS])))
+      .set({ status: "CANCELLED", leaseUntil: null, updatedAt: sql`now()` })
+      .where(cancellableChunk(campaignId))
       .returning({ messageId: dispatchChunks.qstashMessageId });
 
     const recipients = await tx

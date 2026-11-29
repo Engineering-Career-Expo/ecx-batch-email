@@ -44,14 +44,26 @@ export function formatSender(name: string, email: string): string {
   return `"${cleaned.replace(/["\\]/g, (c) => `\\${c}`)}" <${email}>`;
 }
 
+export interface TestSendKeyParts {
+  campaignId: string;
+  /** The version being rendered: a test of a revised template is a new email, never a replay. */
+  templateVersionId: string;
+  userId: string;
+  requestId: string;
+}
+
 /**
- * One key per (user, request), within Resend's 256-character limit. Hashed
- * because the request id may come from the client's x-request-id header: a
- * client retrying with the same id gets Resend's replay instead of a second
- * email, and no header value can produce an oversized or malformed key.
+ * One key per (template version, user, request), within Resend's 256-character
+ * limit. Hashed because the request id may come from the client's x-request-id
+ * header: a client retrying with the same id gets Resend's replay instead of a
+ * second email, and no header value can produce an oversized or malformed key.
+ * The parts are hashed as a JSON array, so no value can shift a field boundary.
  */
-export function testSendIdempotencyKey(campaignId: string, userId: string, requestId: string): string {
-  const digest = createHash("sha256").update(`${userId}\n${requestId}`).digest("hex").slice(0, 32);
+export function testSendIdempotencyKey({ campaignId, templateVersionId, userId, requestId }: TestSendKeyParts): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([templateVersionId, userId, requestId]))
+    .digest("hex")
+    .slice(0, 32);
   return `ecx/${campaignId}/test-${digest}`;
 }
 
@@ -149,7 +161,12 @@ export async function sendTestEmail(
         { name: "campaign_id", value: campaignId },
         { name: "test", value: "true" },
       ],
-      idempotencyKey: testSendIdempotencyKey(campaignId, user.id, requestId),
+      idempotencyKey: testSendIdempotencyKey({
+        campaignId,
+        templateVersionId: campaign.templateVersionId,
+        userId: user.id,
+        requestId,
+      }),
     }));
   } catch (err) {
     if (!(err instanceof TestEmailProviderError)) throw err;

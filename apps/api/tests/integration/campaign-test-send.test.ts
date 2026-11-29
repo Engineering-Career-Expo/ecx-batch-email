@@ -77,7 +77,9 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     expect(email.html).toContain("&lt;script&gt;x&lt;/script&gt;");
     expect(email.html).not.toContain("evil.example");
     expect(email.text).toContain("Hi First1");
-    expect(email.idempotencyKey).toBe(testSendIdempotencyKey(campaign.id, principals.admin.id, "req-123"));
+    expect(email.idempotencyKey).toBe(
+      testSendIdempotencyKey({ campaignId: campaign.id, templateVersionId: ids.v1, userId: principals.admin.id, requestId: "req-123" })
+    );
     expect(email.tags).toEqual([
       { name: "campaign_id", value: campaign.id },
       { name: "test", value: "true" },
@@ -112,6 +114,20 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     const second = (await f.testSendOf(campaign.id))!;
     expect(second).toMatchObject({ test_sent_by: principals.admin.id, test_template_version_id: ids.v2 });
     expect(second.test_sent_at!.getTime()).toBeGreaterThanOrEqual(first.test_sent_at!.getTime());
+  });
+
+  it("uses a new idempotency key once the template is revised, even with the same request id", async () => {
+    const { sender, sent } = recordingSender();
+    const { app } = f.harness({ testSender: sender });
+    const campaign = await f.createCampaign();
+
+    expect((await testSend(app, campaign.id).set("x-request-id", "same-id")).status).toBe(200);
+    await f.sql`update campaigns set template_version_id = ${ids.v2} where id = ${campaign.id}`;
+    expect((await testSend(app, campaign.id).set("x-request-id", "same-id")).status).toBe(200);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.idempotencyKey).not.toBe(sent[1]!.idempotencyKey);
+    expect(sent[1]!.subject).toBe("[TEST] Hello Recipient 1");
   });
 
   it("always sends to the caller, whatever the body says", async () => {
