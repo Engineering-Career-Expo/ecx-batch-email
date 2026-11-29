@@ -110,10 +110,32 @@ export const campaignRecipients = pgTable('campaign_recipients', {
   sentAt: timestamp('sent_at', { withTimezone: true }),
   deliveredAt: timestamp('delivered_at', { withTimezone: true }),
   bouncedAt: timestamp('bounced_at', { withTimezone: true }),
+
+  /**
+   * Resend's bounce.type ('Permanent', 'Transient', 'Undetermined'), or
+   * 'Suppressed' for an email.suppressed event. Only a Permanent bounce
+   * auto-suppresses the address, so the UI needs this to explain why a BOUNCED
+   * recipient was or was not added to the suppression list.
+   */
+  bounceType: text('bounce_type'),
+
   complainedAt: timestamp('complained_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   campaignEmailUnique: uniqueIndex('campaign_recipients_campaign_email_unique').on(t.campaignId, t.email),
+
+  // Chunk planning, the "Needs attention" view, and the telemetry counts
+  // (delivered/bounced/complained are derived from status, not stored).
+  campaignStatusIdx: index('campaign_recipients_campaign_status_idx').on(t.campaignId, t.status),
+
+  /**
+   * Webhook fallback lookup when an event carries no recipient tags. Without
+   * it every such event scans the whole table. Partial, because every
+   * recipient that has not been sent yet has a NULL message ID.
+   */
+  resendMessageIdUnique: uniqueIndex('campaign_recipients_resend_message_id_unique')
+    .on(t.resendMessageId)
+    .where(sql`${t.resendMessageId} is not null`),
 }));
 
 /**
@@ -225,6 +247,21 @@ export const suppressionList = pgTable('suppression_list', {
   email: text('email').notNull(),
 
   reason: suppressionReasonEnum('reason').notNull(),
+
+  /** Provider bounce classification (Resend bounce.subType), for diagnostics. */
+  bounceSubtype: text('bounce_subtype'),
+
+  /** The campaign whose send caused an automatic suppression. */
+  sourceCampaignId: uuid('source_campaign_id').references(() => campaigns.id, { onDelete: 'set null' }),
+
+  /**
+   * The recipient that bounced or complained. Deliberately NOT a foreign key:
+   * suppressions are kept permanently, recipient rows are purged with their
+   * campaign, and the trace must survive the purge.
+   */
+  sourceRecipientId: uuid('source_recipient_id'),
+
+  /** The svix-id of the webhook event that created this row. */
   sourceEventId: text('source_event_id'),
   notes: text('notes'),
 
@@ -258,14 +295,56 @@ export const suppressionList = pgTable('suppression_list', {
     .where(sql`${t.removedAt} is null`),
 }));
 
+/**
+ * How the webhook receiver resolved an event. Stored per event so support and
+ * the out-of-order tests can see why an event did or did not change state.
+ *
+ *   APPLIED        a recipient transition or a suppression took effect
+ *   IGNORED_STALE  mapped, but the transition was not forward (out-of-order)
+ *   IGNORED        a test send, or an event type this service does not act on
+ *   UNMAPPED       no campaign recipient matches the event
+ *   ERROR          the signed payload did not match the expected envelope
+ */
+export const webhookProcessResults = ['APPLIED', 'IGNORED_STALE', 'IGNORED', 'UNMAPPED', 'ERROR'] as const;
+export type WebhookProcessResult = (typeof webhookProcessResults)[number];
+
+/**
+ * Ledger that makes webhook processing idempotent. Resend (via Svix) delivers
+ * at least once and out of order; inserting an already-seen event_id is a
+ * no-op, so a redelivery can never double-apply a transition.
+ *
+ * event_id holds the svix-id. campaign_id and recipient_id are deliberately
+ * not foreign keys, so a late event is still recorded after its campaign has
+ * been purged.
+ */
 export const webhookEvents = pgTable('webhook_events', {
   id: uuid('id').primaryKey().defaultRandom(),
   eventId: text('event_id').notNull().unique(),
   eventType: text('event_type').notNull(),
   provider: text('provider').notNull().default('resend'),
   payload: jsonb('payload').notNull(),
+
+  /** Resend's email_id; fallback mapping to campaign_recipients.resend_message_id. */
+  resendMessageId: text('resend_message_id'),
+
+  /** The recipient the event resolved to, if any. */
+  campaignId: uuid('campaign_id'),
+  recipientId: uuid('recipient_id'),
+
+  /** The provider's own event time (top-level created_at), kept for audit. */
+  providerEventAt: timestamp('provider_event_at', { withTimezone: true }),
+
+  processResult: text('process_result').$type<WebhookProcessResult>(),
+
   processed: boolean('processed').notNull().default(false),
   processedAt: timestamp('processed_at', { withTimezone: true }),
   errorMessage: text('error_message'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  resendMessageIdx: index('webhook_events_resend_message_id_idx').on(t.resendMessageId),
+  campaignReceivedIdx: index('webhook_events_campaign_created_idx').on(t.campaignId, t.createdAt),
+  processResultCheck: check(
+    'webhook_events_process_result_check',
+    sql`${t.processResult} in (${sql.raw(webhookProcessResults.map((v) => `'${v}'`).join(', '))})`
+  ),
+}));
