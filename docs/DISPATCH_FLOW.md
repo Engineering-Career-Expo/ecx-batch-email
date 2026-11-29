@@ -415,7 +415,7 @@ Order, not provider timestamps, decides: an event applies only if the recipient 
 
 **Suppression follows the event, not the transition.** A complaint arriving after a bounce is stale as a transition but is still honoured.
 
-**Mapping.** The `campaign_id` + `recipient_id` tag pair is authoritative when both are valid UUIDs, with no fallback, so a tag naming another campaign's recipient cannot touch it. Otherwise `data.email_id` is matched against `campaign_recipients.resend_message_id`. Tag values are validated before any query.
+**Mapping.** The `campaign_id` + `recipient_id` tag pair is authoritative when both are valid UUIDs, with no fallback, so a tag naming another campaign's recipient cannot touch it. Otherwise `data.email_id` is matched against `campaign_recipients.resend_message_id`. Tag values are validated before any query. An unmapped hard bounce or complaint suppresses the address from the payload only when it names exactly one: for a multi-recipient message Resend does not say which address bounced.
 
 ### Contract with the send-chunk commit
 

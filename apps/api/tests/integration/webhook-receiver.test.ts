@@ -30,7 +30,7 @@ const PROVIDER_AT = "2026-11-22T23:41:12.126Z";
  * every "concurrent" request below. The concurrency tests use a real pool.
  */
 const poolClient = postgres(env.DATABASE_URL, { max: 8, onnotice: () => {} });
-const pooledDb = drizzle(poolClient) as unknown as Database;
+const pooledDb: Database = drizzle(poolClient);
 
 const svixIds: string[] = [];
 const touchedEmails: string[] = [];
@@ -352,6 +352,17 @@ describe.skipIf(!available)("Resend webhook receiver", () => {
 
       expect(res.body.result).toBe("UNMAPPED");
       expect((await activeSuppressions(address.toLowerCase())).map((s) => s.reason)).toEqual(["HARD_BOUNCE"]);
+    });
+
+    // The payload does not say which of several addresses bounced.
+    it("does not guess which address bounced on an unmapped multi-recipient message", async () => {
+      const addresses = [1, 2].map((n) => `multi-${n}-${randomUUID().slice(0, 8)}@ecx.test`);
+      touchedEmails.push(...addresses);
+
+      const res = await deliver(resendEvent("email.bounced", { to: addresses, bounce: { type: "Permanent" } }));
+
+      expect(res.body.result).toBe("UNMAPPED");
+      for (const address of addresses) expect(await suppressionRows(address)).toEqual([]);
     });
   });
 

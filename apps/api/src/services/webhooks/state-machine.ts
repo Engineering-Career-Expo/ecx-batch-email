@@ -141,7 +141,7 @@ export async function applyEvent(tx: Transaction, event: ResendEvent, svixId: st
   const suppression = suppressionFor(event);
   const suppressed = suppression
     ? await suppress(tx, {
-        addresses: recipient ? [recipient.email] : event.to,
+        addresses: recipient ? [recipient.email] : unmappedAddresses(event),
         reason: suppression.reason,
         subtype: suppression.subtype,
         campaignId: recipient?.campaignId ?? null,
@@ -158,6 +158,16 @@ export async function applyEvent(tx: Transaction, event: ResendEvent, svixId: st
       : "IGNORED_STALE";
 
   return { result, recipient: mapped, transition, suppressed };
+}
+
+/**
+ * Which address an UNMAPPED event may suppress. Only an event naming exactly
+ * one: campaign mail always has a single recipient, and for a message sent to
+ * several addresses the payload does not say which one bounced or complained,
+ * so suppressing all of them would block valid people.
+ */
+function unmappedAddresses(event: ResendEvent): readonly string[] {
+  return event.to.length === 1 ? event.to : [];
 }
 
 interface LockedRecipient extends MappedRecipient {
