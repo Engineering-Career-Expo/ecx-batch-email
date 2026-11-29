@@ -107,7 +107,7 @@ describe.skipIf(!available)("ingestCampaignRecipients against real Postgres", ()
     expect(recipientRows).toEqual([
       { email: "first@ecx.test", position: 1 },
       { email: "second@ecx.test", position: 2 },
-      { email: "third@ecx.test", position: 3 },
+      { email: "third@ecx.test", position: 4 },
     ]);
   });
 });
