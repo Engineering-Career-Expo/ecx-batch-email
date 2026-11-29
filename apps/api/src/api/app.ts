@@ -5,7 +5,7 @@ import { API_V1_PREFIX, INTERNAL_JOBS_PREFIX, ROUTES } from "../config/constants
 import { requestContext } from "./middlewares/request-context.js";
 import { internalJobsRouter } from "./routes/internal/index.js";
 import { createV1Router, type V1RouterOptions } from "./routes/v1/index.js";
-import { webhooksRouter } from "./routes/v1/webhooks.js";
+import { createWebhooksRouter, type WebhooksRouterOptions } from "./routes/v1/webhooks.js";
 import {
   fallbackErrorHandler,
   internalJobErrorHandler,
@@ -26,10 +26,12 @@ const WEBHOOKS_PREFIX = `${API_V1_PREFIX}/webhooks`;
  * code inspects req.path to work out how a failure should be reported.
  *
  * `v1` overrides the control plane's dependencies (queue, email, auth,
- * limiter) so integration tests can inject fakes; production passes nothing.
+ * limiter), and `webhooks` the receiver's database, so integration tests can
+ * inject fakes or failures; production passes neither.
  */
 export interface AppOptions {
   v1?: Partial<V1RouterOptions>;
+  webhooks?: Partial<WebhooksRouterOptions>;
 }
 
 export function createApp(options: AppOptions = {}): Express {
@@ -67,7 +69,7 @@ export function createApp(options: AppOptions = {}): Express {
   // Registered BEFORE the /api/v1 handler so the more specific prefix wins.
   // ---------------------------------------------------------------------
   app.use(WEBHOOKS_PREFIX, express.raw({ type: "*/*", limit: "1mb" }), captureRawBody);
-  app.use(WEBHOOKS_PREFIX, webhooksRouter);
+  app.use(WEBHOOKS_PREFIX, createWebhooksRouter(options.webhooks));
   app.use(WEBHOOKS_PREFIX, webhookErrorHandler);
 
   // ---------------------------------------------------------------------
