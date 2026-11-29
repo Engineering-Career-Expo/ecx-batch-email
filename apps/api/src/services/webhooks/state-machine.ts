@@ -206,7 +206,10 @@ async function transitionRecipient(
 ): Promise<ApplyOutcome["transition"]> {
   if (!rule.from.includes(recipient.status)) return null;
 
-  const at = event.providerEventAt ?? sql`now()`;
+  // Bound as an ISO string with a cast: Drizzle's postgres-js driver replaces
+  // the timestamp serializers, so a raw Date inside a sql`` template cannot be
+  // encoded (column-typed .set() values are mapped for us; raw params are not).
+  const at = event.providerEventAt ? sql`${event.providerEventAt.toISOString()}::timestamptz` : sql`now()`;
   const set: PgUpdateSetSource<typeof campaignRecipients> = { status: rule.to };
   if (rule.stamp) {
     const column = campaignRecipients[rule.stamp];

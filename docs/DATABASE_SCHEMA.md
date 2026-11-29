@@ -160,9 +160,9 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 | `total_recipients` | `integer` | `NOT NULL DEFAULT 0` | Denominator for progress bars and UI dispatch metrics. |
 | `total_chunks` | `integer` | `NOT NULL DEFAULT 0` | Total units of work; enables ETA calculation and watchdog completion checks. |
 | `sent_count` | `integer` | `NOT NULL DEFAULT 0` | Atomically incremented in the chunk commit transaction (`sent_count = sent_count + n`). |
-| `delivered_count` | `integer` | `NOT NULL DEFAULT 0` | Metric card counter updated via verified webhooks. |
-| `bounced_count` | `integer` | `NOT NULL DEFAULT 0` | Monitored to maintain the < 2% bounce rate target. |
-| `complained_count` | `integer` | `NOT NULL DEFAULT 0` | Spam complaint monitoring. |
+| `delivered_count` | `integer` | `NOT NULL DEFAULT 0` | Metric card counter. **Not stored:** derived at read time, see note below. |
+| `bounced_count` | `integer` | `NOT NULL DEFAULT 0` | Monitored to maintain the < 2% bounce rate target. **Not stored:** derived. |
+| `complained_count` | `integer` | `NOT NULL DEFAULT 0` | Spam complaint monitoring. **Not stored:** derived. |
 | `suppressed_count` | `integer` | `NOT NULL DEFAULT 0` | Recipients skipped at send time; feeds the suppression metric card. |
 | `failed_count` | `integer` | `NOT NULL DEFAULT 0` | Feeds the "Needs attention" card. |
 | `last_error` | `text` | `NULL` | Latest systemic failure message shown on the campaign monitor. |
@@ -177,6 +177,7 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 - Partial index on `(status) WHERE status IN ('SENDING', 'PAUSED', 'PAUSED_ERROR')` for fast watchdog scans.
 - Index on `(created_by, created_at DESC)` for user dashboard views.
 - Watchdog reconciles counters against `grouped COUNT(*)` over `campaign_recipients`.
+- **Delivery counters are derived, not stored.** `delivered_count`, `bounced_count` and `complained_count` are computed for telemetry with a grouped `COUNT(*)` over the `campaign_recipients (campaign_id, status)` index. Webhook-maintained columns would lock the campaign row after a recipient row, the opposite order to Cancel (campaign row, then recipients), and deadlock under load (DISPATCH_FLOW s8).
 
 **Deferred columns (documented, not yet in `schema.ts`):** nothing in the API writes these today, so they are left out of the schema for now. Add them in a schema-only PR (via Mary) when the feature that needs them is built.
 
@@ -330,12 +331,13 @@ Deduplication ledger that makes webhook processing idempotent by `svix_id`, prot
 | `campaign_id` | `uuid` | `NULL` (no FK) | Extracted from Resend email tag; enables mapping if batch response was lost. |
 | `recipient_id` | `uuid` | `NULL` (no FK) | Extracted from Resend email tag; deliberately lacks FK so late webhooks succeed after purge. |
 | `provider_event_at`| `timestamptz`| `NULL` | Provider's event timestamp; allows forward-only rules to ignore stale out-of-order webhooks. |
-| `process_result` | `text` | `NULL`, `CHECK (process_result IN ('APPLIED', 'IGNORED_STALE', 'UNMAPPED', 'ERROR'))` | Audit trail for debugging and testing. |
+| `process_result` | `text` | `NULL`, `CHECK (process_result IN ('APPLIED', 'IGNORED_STALE', 'IGNORED', 'UNMAPPED', 'ERROR'))` | Audit trail for debugging and testing. `IGNORED` marks test sends and event types the service does not act on. |
 | `payload` | `jsonb` | `NULL` | Raw event payload for diagnostic replay. |
 
 **Indexes & Constraints:**
 - Index on `(resend_message_id)`.
 - Index on `(campaign_id, received_at)`.
+- Implemented as `event_id text UNIQUE` (holding the svix-id) with a surrogate `id` PK, and `created_at` for `received_at`: identical `ON CONFLICT DO NOTHING` semantics (CRYPTO_MIDDLEWARE_PLAN s3).
 - Handler write path must execute as a single indexed transaction so the webhook endpoint returns 200 within milliseconds.
 
 ---
