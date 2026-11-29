@@ -8,10 +8,10 @@ import { createApp } from "../../src/api/app.js";
 import { API_V1_PREFIX } from "../../src/config/constants.js";
 import { env } from "../../src/config/env.js";
 import { db } from "../../src/db/index.js";
-import type { Database } from "../../src/services/campaigns/ports.js";
-import { createControlPlaneFixtures } from "../helpers/control-plane.js";
+import type { Database } from "../../src/services/webhooks/types.js";
 import { databaseAvailable } from "../helpers/db.js";
 import { svixHeaders } from "../helpers/svix.js";
+import { createWebhookFixtures } from "../helpers/webhook-fixtures.js";
 
 /**
  * POST /api/v1/webhooks/resend against real Postgres: signed requests in,
@@ -19,7 +19,7 @@ import { svixHeaders } from "../helpers/svix.js";
  */
 
 const available = await databaseAvailable();
-const f = createControlPlaneFixtures("webhooks");
+const f = createWebhookFixtures("webhooks");
 const sql = f.sql;
 
 const RESEND_PATH = `${API_V1_PREFIX}/webhooks/resend`;
@@ -513,18 +513,28 @@ describe.skipIf(!available)("Resend webhook receiver", () => {
     // Cancel locks the campaign row and then updates recipients. The receiver
     // locks only a recipient row and never the campaign row, so the two cannot
     // deadlock, and delivery evidence wins in either order.
+    //
+    // The Cancel endpoint is not on this branch's base, so this runs Cancel's
+    // transaction directly, in the same lock order as cancelCampaign().
     it("races Cancel without deadlocking, and delivery evidence wins", async () => {
       const recipients = await campaignWith(20, "SENDING");
       const campaignId = recipients[0]!.campaignId;
-      const h = f.harness();
       const pooled = createApp({ webhooks: { db: pooledDb } });
 
-      const [cancel, ...webhooks] = await Promise.all([
-        request(h.app).post(`/api/v1/campaigns/${campaignId}/cancel`).set("authorization", f.bearer("admin")),
+      const cancel = poolClient.begin(async (tx) => {
+        await tx`select status from campaigns where id = ${campaignId} for update`;
+        await tx`update campaigns set status = 'CANCELLED', updated_at = now() where id = ${campaignId}`;
+        await tx`
+          update campaign_recipients set status = 'CANCELLED'
+          where campaign_id = ${campaignId} and status = 'PENDING'
+        `;
+      });
+
+      const [, ...webhooks] = await Promise.all([
+        cancel,
         ...recipients.map((r) => deliver(resendEvent("email.delivered", { for: r }), { to: pooled })),
       ]);
 
-      expect(cancel!.status).toBe(200);
       expect(webhooks.every((res) => res.status === 200)).toBe(true);
       expect(await f.campaignStatus(campaignId)).toBe("CANCELLED");
       expect(await f.recipientStatuses(campaignId)).toEqual({ DELIVERED: 20 });

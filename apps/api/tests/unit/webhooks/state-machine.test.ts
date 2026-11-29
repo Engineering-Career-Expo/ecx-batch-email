@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { recipientStatusEnum } from "../../../src/db/schema.js";
-import type { RecipientStatus } from "../../../src/services/campaigns/queries.js";
+import type { RecipientStatus } from "../../../src/services/webhooks/types.js";
 import {
   bounceTypeFor,
   suppressionFor,
