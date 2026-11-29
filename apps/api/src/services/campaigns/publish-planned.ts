@@ -3,7 +3,7 @@ import type { Logger } from "pino";
 import { campaigns, dispatchChunks } from "../../db/schema.js";
 import { PublicError } from "../../lib/errors.js";
 import type { ControlDeps, PublishedChunk } from "./ports.js";
-import { countChunks } from "./queries.js";
+import { countChunks, type CampaignStatus } from "./queries.js";
 
 /**
  * The single path by which chunks reach QStash (dispatch, its retry, and later
@@ -27,7 +27,7 @@ export interface PublishOutcome {
    * (paused or cancelled concurrently). The unpublished chunks stay PLANNED;
    * resume republishes them, cancel cancels them.
    */
-  haltedAtStatus: string | null;
+  haltedAtStatus: CampaignStatus | null;
 }
 
 export class DispatchIncompleteError extends PublicError {
@@ -87,6 +87,12 @@ export async function publishPlannedChunks(
       return { publishedChunks, haltedAtStatus: campaign?.status ?? null };
     }
 
+    const incomplete = async (err: unknown): Promise<never> => {
+      const remainingChunks = await countChunks(db, campaignId, "PLANNED");
+      log.error({ err, publishedChunks, remainingChunks }, "Chunk publish failed; unpublished chunks remain PLANNED");
+      throw new DispatchIncompleteError({ publishedChunks, remainingChunks }, err);
+    };
+
     let results: PublishedChunk[];
     try {
       results = await publisher.publishCampaignChunks(
@@ -94,9 +100,7 @@ export async function publishPlannedChunks(
         page.map(({ id, epoch }) => ({ id, epoch }))
       );
     } catch (err) {
-      const remainingChunks = await countChunks(db, campaignId, "PLANNED");
-      log.error({ err, publishedChunks, remainingChunks }, "Chunk publish failed; unpublished chunks remain PLANNED");
-      throw new DispatchIncompleteError({ publishedChunks, remainingChunks }, err);
+      return incomplete(err);
     }
 
     const messageIds = new Map(results.map((r) => [r.chunkId, r.messageId]));
@@ -123,6 +127,42 @@ export async function publishPlannedChunks(
       publishedChunks += updated.length;
     }
 
+    // The port promises one result per chunk. A chunk without a message ID
+    // stays PLANNED; reporting success would hide it from the caller, so it is
+    // the same "incomplete" outcome as a failed publish, after what did come
+    // back has been recorded.
+    if (rows.length < page.length) {
+      return incomplete(new Error(`Publisher returned message IDs for ${rows.length} of ${page.length} chunks`));
+    }
+
     afterIndex = page[page.length - 1]!.chunkIndex;
   }
+}
+
+export interface ArmAndPublishOutcome extends PublishOutcome {
+  /** False when the watchdog could not be armed; the hourly safety-net schedule covers the campaign. */
+  watchdogArmed: boolean;
+}
+
+/**
+ * The post-commit step of dispatch, resume and retry-failed: arm the watchdog
+ * at `epoch`, then publish. Watchdog first (PRD v2 s3.2 sequence), so a
+ * publish that fails part-way already has something to republish what stayed
+ * PLANNED. A watchdog failure is not fatal: the chunks still go out.
+ */
+export async function armWatchdogAndPublish(
+  campaignId: string,
+  epoch: number,
+  deps: Pick<ControlDeps, "db" | "publisher" | "watchdog">,
+  log: Logger
+): Promise<ArmAndPublishOutcome> {
+  let watchdogArmed = true;
+  try {
+    await deps.watchdog.arm(campaignId, epoch);
+  } catch (err) {
+    watchdogArmed = false;
+    log.error({ err, epoch }, "Could not arm the watchdog; relying on the safety-net schedule");
+  }
+  const outcome = await publishPlannedChunks(campaignId, deps, log);
+  return { watchdogArmed, ...outcome };
 }

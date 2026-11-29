@@ -1,14 +1,14 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { Logger } from "pino";
+import { QSTASH_CONFIG } from "../../config/constants.js";
 import { campaigns } from "../../db/schema.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
-import { CHUNK_SIZE, planCampaignChunks } from "../ingestion/chunk-planner.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
-import { QSTASH_CONFIG } from "../../config/constants.js";
+import { CHUNK_SIZE, planCampaignChunks } from "../ingestion/chunk-planner.js";
 import { isSenderDomainAllowed } from "./control-config.js";
 import type { ControlDeps, ControlSettings, Database } from "./ports.js";
-import { publishPlannedChunks } from "./publish-planned.js";
-import { chunkSummary, countChunks, countRecipients, currentEpoch } from "./queries.js";
+import { armWatchdogAndPublish } from "./publish-planned.js";
+import { chunkSummary, countChunks, countRecipients, currentEpoch, type CampaignStatus } from "./queries.js";
 
 /**
  * POST /api/v1/campaigns/:id/dispatch (PRD v2 s3.2, DISPATCH_FLOW s1-2).
@@ -74,7 +74,8 @@ export function estimateSeconds(chunks: number): number {
 
 export interface DispatchResult {
   campaignId: string;
-  status: string;
+  /** SENDING, or PAUSED / CANCELLED when a control landed while this request was publishing. */
+  status: CampaignStatus;
   /** All chunks the campaign has. */
   chunkCount: number;
   /** Chunks this request moved to QUEUED. */
@@ -205,21 +206,11 @@ async function planAndLaunch(
 
 /** Steps 3-4. Safe to repeat: the watchdog and every chunk carry stable dedup IDs. */
 async function publishAndReport(campaignId: string, deps: ControlDeps, log: Logger): Promise<DispatchResult> {
-  // Watchdog first (PRD v2 s3.2 sequence): if the chunk publish then fails
-  // part-way, the watchdog already exists to republish what stayed PLANNED.
   const epoch = await currentEpoch(deps.db, campaignId);
-  let watchdogArmed = true;
-  try {
-    await deps.watchdog.arm(campaignId, epoch);
-  } catch (err) {
-    // Not fatal: the chunks still go out, and the hourly safety-net schedule
-    // revives campaigns whose watchdog was never created (PRD v2 s3.2 step 5).
-    watchdogArmed = false;
-    log.error({ err, epoch }, "Could not arm the watchdog; relying on the safety-net schedule");
-  }
+  const outcome = await armWatchdogAndPublish(campaignId, epoch, deps, log);
 
-  const outcome = await publishPlannedChunks(campaignId, deps, log);
-
+  // Read after publishing: a pause or cancel may have landed meanwhile, even
+  // after the last page, which haltedAtStatus alone would not show.
   const [campaign] = await deps.db
     .select({ status: campaigns.status })
     .from(campaigns)
@@ -234,14 +225,14 @@ async function publishAndReport(campaignId: string, deps: ControlDeps, log: Logg
 
   return {
     campaignId,
-    status: campaign?.status ?? "SENDING",
+    status: campaign?.status ?? outcome.haltedAtStatus ?? "SENDING",
     chunkCount: summary.totalChunks,
     publishedChunks: outcome.publishedChunks,
     recipientCount: summary.totalPlannedRecipients,
     suppressedCount,
     estimatedSeconds,
     estimatedCompletionAt: new Date(deps.clock.now().getTime() + estimatedSeconds * 1000).toISOString(),
-    watchdogArmed,
+    watchdogArmed: outcome.watchdogArmed,
   };
 }
 

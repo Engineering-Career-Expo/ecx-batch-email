@@ -1,5 +1,12 @@
 import { and, eq, sql } from "drizzle-orm";
-import { campaignRecipients, campaigns, chunkStatusEnum, dispatchChunks, recipientStatusEnum } from "../../db/schema.js";
+import {
+  campaignRecipients,
+  campaignStatusEnum,
+  campaigns,
+  chunkStatusEnum,
+  dispatchChunks,
+  recipientStatusEnum,
+} from "../../db/schema.js";
 import { NotFoundError } from "../../lib/errors.js";
 import type { Queryable } from "./ports.js";
 
@@ -10,11 +17,9 @@ import type { Queryable } from "./ports.js";
  * campaign_id.
  */
 
+export type CampaignStatus = (typeof campaignStatusEnum.enumValues)[number];
 export type ChunkStatus = (typeof chunkStatusEnum.enumValues)[number];
 export type RecipientStatus = (typeof recipientStatusEnum.enumValues)[number];
-
-/** Chunk states a campaign can still make progress on (DISPATCH_FLOW s6 "terminal" is the complement). */
-export const IN_FLIGHT_CHUNK_STATUSES = ["PLANNED", "QUEUED", "SENDING", "RETRY"] as const satisfies readonly ChunkStatus[];
 
 const zeroes = <K extends string>(keys: readonly K[]) =>
   Object.fromEntries(keys.map((key) => [key, 0])) as Record<K, number>;
@@ -51,18 +56,6 @@ export async function chunkSummary(q: Queryable, campaignId: string): Promise<Ch
     summary.totalPlannedRecipients += row.recipients;
   }
   return summary;
-}
-
-export async function recipientStatusCounts(q: Queryable, campaignId: string): Promise<Record<RecipientStatus, number>> {
-  const rows = await q
-    .select({ status: campaignRecipients.status, count: sql<number>`count(*)::int` })
-    .from(campaignRecipients)
-    .where(eq(campaignRecipients.campaignId, campaignId))
-    .groupBy(campaignRecipients.status);
-
-  const counts = zeroes(recipientStatusEnum.enumValues);
-  for (const row of rows) counts[row.status] = row.count;
-  return counts;
 }
 
 export async function countChunks(q: Queryable, campaignId: string, status: ChunkStatus): Promise<number> {

@@ -324,6 +324,33 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     60_000
   );
 
+  it("treats a chunk the publisher returned no message ID for as unpublished, not as success", async () => {
+    let dropOne = true;
+    const publisher: ChunkPublisher = {
+      publishCampaignChunks: vi.fn(async (_id: string, chunks: readonly PublishableChunk[]) => {
+        const results = chunks.map((c) => ({ chunkId: c.id, messageId: `msg_${c.id}_e${c.epoch}` }));
+        return dropOne ? results.slice(0, -1) : results;
+      }),
+    };
+    const { app } = f.harness({ publisher });
+    const campaign = await f.createCampaign({ recipients: 250 }); // 3 chunks in one page
+    await f.markTested(campaign.id);
+
+    const first = await dispatch(app, campaign.id);
+
+    expect(first.status).toBe(503);
+    expect(first.body.error.details).toEqual({ reason: "DISPATCH_INCOMPLETE", publishedChunks: 2, remainingChunks: 1 });
+    const chunks = await f.chunksOf(campaign.id);
+    expect(chunks.map((c) => c.status)).toEqual(["QUEUED", "QUEUED", "PLANNED"]);
+    expect(chunks[2]!.qstash_message_id).toBeNull();
+
+    dropOne = false;
+    const retry = await dispatch(app, campaign.id);
+    expect(retry.status).toBe(202);
+    expect(retry.body).toMatchObject({ publishedChunks: 1, chunkCount: 3 });
+    expect((await f.chunksOf(campaign.id)).every((c) => c.status === "QUEUED")).toBe(true);
+  });
+
   it(
     "stops publishing when the campaign is paused mid-dispatch",
     async () => {

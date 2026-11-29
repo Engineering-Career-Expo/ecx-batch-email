@@ -108,7 +108,11 @@ export async function sendTestEmail(
   // Sample data: the first pending recipient in file order, the one the real
   // send starts with. None yet is fine; missing variables render empty.
   const [sample] = await db
-    .select({ recipientName: campaignRecipients.recipientName, email: campaignRecipients.email, mergeData: campaignRecipients.mergeData })
+    .select({
+      recipientName: campaignRecipients.recipientName,
+      email: campaignRecipients.email,
+      mergeData: campaignRecipients.mergeData,
+    })
     .from(campaignRecipients)
     .where(and(eq(campaignRecipients.campaignId, campaignId), eq(campaignRecipients.status, "PENDING")))
     .orderBy(asc(campaignRecipients.position))

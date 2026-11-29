@@ -4,8 +4,8 @@ import { campaignRecipients, campaigns, dispatchChunks } from "../../db/schema.j
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
 import type { ControlDeps, Queryable, Transaction } from "./ports.js";
-import { publishPlannedChunks } from "./publish-planned.js";
-import { countChunks, currentEpoch, type ChunkStatus } from "./queries.js";
+import { armWatchdogAndPublish } from "./publish-planned.js";
+import { countChunks, currentEpoch, type CampaignStatus, type ChunkStatus } from "./queries.js";
 
 /**
  * Pause, resume, cancel and retry-failed (PRD v2 s3.5, DISPATCH_FLOW s6).
@@ -35,8 +35,6 @@ export const LIFECYCLE_CONFLICT = {
  */
 export const RETRY_WINDOW_HOURS = 23;
 
-type CampaignStatus = (typeof campaigns.status.enumValues)[number];
-
 const invalidStatus = (action: string, status: CampaignStatus) =>
   new ConflictError(`A ${status} campaign cannot be ${action}.`, { reason: LIFECYCLE_CONFLICT.INVALID_STATUS, status });
 
@@ -53,7 +51,12 @@ async function lockCampaign(tx: Transaction, campaignId: string): Promise<Campai
 type CampaignAudit = Pick<typeof campaigns.$inferInsert, "pausedBy" | "cancelledBy">;
 
 /** Status change plus its audit column, in one statement on the locked row. */
-async function setStatus(tx: Transaction, campaignId: string, status: CampaignStatus, audit: CampaignAudit = {}): Promise<void> {
+async function setStatus(
+  tx: Transaction,
+  campaignId: string,
+  status: CampaignStatus,
+  audit: CampaignAudit = {}
+): Promise<void> {
   await tx.update(campaigns).set({ status, ...audit, updatedAt: sql`now()` }).where(eq(campaigns.id, campaignId));
 }
 
@@ -88,19 +91,6 @@ async function advanceEpoch(tx: Transaction, campaignId: string, status?: Campai
     .returning({ epoch: campaigns.epoch });
   if (!row) throw new NotFoundError("Campaign not found");
   return row.epoch;
-}
-
-/** After commit: watchdog first, then the chunks (same order as dispatch). */
-async function armAndPublish(campaignId: string, epoch: number, deps: ControlDeps, log: Logger) {
-  let watchdogArmed = true;
-  try {
-    await deps.watchdog.arm(campaignId, epoch);
-  } catch (err) {
-    watchdogArmed = false;
-    log.error({ err, epoch }, "Could not arm the watchdog; relying on the safety-net schedule");
-  }
-  const outcome = await publishPlannedChunks(campaignId, deps, log);
-  return { watchdogArmed, ...outcome };
 }
 
 // ---------------------------------------------------------------------------
@@ -186,43 +176,46 @@ export async function resumeCampaign(
     return { from: current, epoch, republishedChunks: reset.length };
   });
 
-  if (!transition) {
-    const epoch = await currentEpoch(deps.db, campaignId);
-    if ((await countChunks(deps.db, campaignId, "PLANNED")) === 0) {
-      return {
-        accepted: false,
-        result: { campaignId, status: "SENDING", changed: false, epoch, republishedChunks: 0, publishedChunks: 0, watchdogArmed: null },
-      };
-    }
+  if (transition) {
+    log.info(
+      {
+        event: "campaign.resumed",
+        userId: user.id,
+        from: transition.from,
+        epoch: transition.epoch,
+        republishedChunks: transition.republishedChunks,
+      },
+      "Campaign resumed"
+    );
+  } else if ((await countChunks(deps.db, campaignId, "PLANNED")) > 0) {
     log.info({ event: "campaign.resume_retried", userId: user.id }, "Republishing PLANNED chunks left by an incomplete publish");
-    const published = await armAndPublish(campaignId, epoch, deps, log);
+  } else {
+    // Already SENDING with nothing left to publish: a repeat click.
+    const epoch = await currentEpoch(deps.db, campaignId);
     return {
-      accepted: true,
+      accepted: false,
       result: {
         campaignId,
-        status: (published.haltedAtStatus as CampaignStatus | null) ?? "SENDING",
+        status: "SENDING",
         changed: false,
         epoch,
         republishedChunks: 0,
-        publishedChunks: published.publishedChunks,
-        watchdogArmed: published.watchdogArmed,
+        publishedChunks: 0,
+        watchdogArmed: null,
       },
     };
   }
 
-  log.info(
-    { event: "campaign.resumed", userId: user.id, from: transition.from, epoch: transition.epoch, republishedChunks: transition.republishedChunks },
-    "Campaign resumed"
-  );
-  const published = await armAndPublish(campaignId, transition.epoch, deps, log);
+  const epoch = transition?.epoch ?? (await currentEpoch(deps.db, campaignId));
+  const published = await armWatchdogAndPublish(campaignId, epoch, deps, log);
   return {
     accepted: true,
     result: {
       campaignId,
-      status: (published.haltedAtStatus as CampaignStatus | null) ?? "SENDING",
-      changed: true,
-      epoch: transition.epoch,
-      republishedChunks: transition.republishedChunks,
+      status: published.haltedAtStatus ?? "SENDING",
+      changed: transition !== null,
+      epoch,
+      republishedChunks: transition?.republishedChunks ?? 0,
       publishedChunks: published.publishedChunks,
       watchdogArmed: published.watchdogArmed,
     },
@@ -308,7 +301,15 @@ export async function cancelCampaign(
 
   const inFlightChunks = await countInFlight(deps.db, campaignId);
   if (!outcome) {
-    return { campaignId, status: "CANCELLED", changed: false, cancelledChunks: 0, cancelledRecipients: 0, inFlightChunks, queueMessagesCancelled: 0 };
+    return {
+      campaignId,
+      status: "CANCELLED",
+      changed: false,
+      cancelledChunks: 0,
+      cancelledRecipients: 0,
+      inFlightChunks,
+      queueMessagesCancelled: 0,
+    };
   }
 
   log.info(
@@ -399,7 +400,10 @@ export async function retryFailedChunks(
         id: dispatchChunks.id,
         chunkIndex: dispatchChunks.chunkIndex,
         firstAttemptAt: dispatchChunks.firstAttemptAt,
-        eligible: sql<boolean>`(${dispatchChunks.firstAttemptAt} is null or ${dispatchChunks.firstAttemptAt} > now() - make_interval(hours => ${RETRY_WINDOW_HOURS}))`,
+        eligible: sql<boolean>`(
+          ${dispatchChunks.firstAttemptAt} is null
+          or ${dispatchChunks.firstAttemptAt} > now() - make_interval(hours => ${RETRY_WINDOW_HOURS})
+        )`,
       })
       .from(dispatchChunks)
       .where(and(eq(dispatchChunks.campaignId, campaignId), eq(dispatchChunks.status, "FAILED")))
@@ -477,10 +481,10 @@ export async function retryFailedChunks(
     "Failed chunks queued for retry"
   );
 
-  const published = await armAndPublish(campaignId, outcome.epoch, deps, log);
+  const published = await armWatchdogAndPublish(campaignId, outcome.epoch, deps, log);
   return {
     campaignId,
-    status: (published.haltedAtStatus as CampaignStatus | null) ?? "SENDING",
+    status: published.haltedAtStatus ?? "SENDING",
     epoch: outcome.epoch,
     retriedChunks: outcome.retriedChunks,
     recipientsReset: outcome.recipientsReset,
