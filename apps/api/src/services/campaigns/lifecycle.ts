@@ -69,21 +69,21 @@ async function countInFlight(q: Queryable, campaignId: string): Promise<number> 
 }
 
 /**
- * Opens a new epoch for a republish and moves EVERY chunk of the campaign to
- * it. The campaign epoch is MAX(chunk epoch) (there is no campaigns.epoch
- * column), so writing it to all chunks is what guarantees each resume or retry
- * gets a strictly higher epoch, and therefore fresh dedup IDs for its chunks
- * and its watchdog, even when it resets no chunk itself. Live messages carry
- * only IDs and the handler never reads the epoch, so in-flight work is
- * unaffected.
+ * Opens a new epoch for a republish: campaigns.epoch + 1, optionally with a
+ * status change in the same statement. Only the chunks the caller republishes
+ * are then stamped with it; every other chunk keeps its epoch, and with it the
+ * dedup ID of its live QStash message. Each resume or retry therefore gets a
+ * strictly higher epoch, so fresh dedup IDs for its chunks and its watchdog,
+ * even when it resets no chunk. The caller must hold the campaign row lock.
  */
-async function advanceEpoch(tx: Transaction, campaignId: string): Promise<number> {
-  const epoch = (await currentEpoch(tx, campaignId)) + 1;
-  await tx
-    .update(dispatchChunks)
-    .set({ epoch, updatedAt: sql`now()` })
-    .where(eq(dispatchChunks.campaignId, campaignId));
-  return epoch;
+async function advanceEpoch(tx: Transaction, campaignId: string, status?: CampaignStatus): Promise<number> {
+  const [row] = await tx
+    .update(campaigns)
+    .set({ epoch: sql`${campaigns.epoch} + 1`, ...(status ? { status } : {}), updatedAt: sql`now()` })
+    .where(eq(campaigns.id, campaignId))
+    .returning({ epoch: campaigns.epoch });
+  if (!row) throw new NotFoundError("Campaign not found");
+  return row.epoch;
 }
 
 /** After commit: watchdog first, then the chunks (same order as dispatch). */
@@ -173,13 +173,12 @@ export async function resumeCampaign(
     if (current === "SENDING") return null;
     if (current !== "PAUSED" && current !== "PAUSED_ERROR") throw invalidStatus("resumed", current);
 
-    const epoch = await advanceEpoch(tx, campaignId);
+    const epoch = await advanceEpoch(tx, campaignId, "SENDING");
     const reset = await tx
       .update(dispatchChunks)
-      .set({ status: "PLANNED", qstashMessageId: null, leaseUntil: null, updatedAt: sql`now()` })
+      .set({ status: "PLANNED", epoch, qstashMessageId: null, leaseUntil: null, updatedAt: sql`now()` })
       .where(and(eq(dispatchChunks.campaignId, campaignId), inArray(dispatchChunks.status, ["HELD", "PLANNED"])))
       .returning({ id: dispatchChunks.id });
-    await setStatus(tx, campaignId, "SENDING");
     return { from: current, epoch, republishedChunks: reset.length };
   });
 
@@ -401,12 +400,13 @@ export async function retryFailedChunks(
       });
     }
 
-    const epoch = await advanceEpoch(tx, campaignId);
+    const epoch = await advanceEpoch(tx, campaignId, "SENDING");
 
     const retried = await tx
       .update(dispatchChunks)
       .set({
         status: "PLANNED",
+        epoch,
         attemptCount: 0,
         leaseUntil: null,
         nextAttemptAt: null,
@@ -434,7 +434,6 @@ export async function retryFailedChunks(
     await tx
       .update(campaigns)
       .set({
-        status: "SENDING",
         failedCount: sql`greatest(${campaigns.failedCount} - ${reset.length}, 0)`,
         updatedAt: sql`now()`,
       })

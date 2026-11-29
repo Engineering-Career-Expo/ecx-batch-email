@@ -1,5 +1,6 @@
 import { and, eq, sql } from "drizzle-orm";
-import { campaignRecipients, chunkStatusEnum, dispatchChunks, recipientStatusEnum } from "../../db/schema.js";
+import { campaignRecipients, campaigns, chunkStatusEnum, dispatchChunks, recipientStatusEnum } from "../../db/schema.js";
+import { NotFoundError } from "../../lib/errors.js";
 import type { Queryable } from "./ports.js";
 
 /**
@@ -81,15 +82,12 @@ export async function countRecipients(q: Queryable, campaignId: string, status: 
 }
 
 /**
- * The campaign's epoch. There is no campaigns.epoch column, so it is derived:
- * every republish sets its chunks to MAX(epoch) + 1, so the maximum IS the
- * campaign's current epoch, and the invariant chunk.epoch <= campaign epoch
- * holds by construction. 0 before anything is planned.
+ * The campaign's current epoch (campaigns.epoch). Resume and retry-failed
+ * increment it and stamp it on the chunks they republish, so every chunk's
+ * epoch is at most the campaign's.
  */
 export async function currentEpoch(q: Queryable, campaignId: string): Promise<number> {
-  const [row] = await q
-    .select({ epoch: sql<number>`coalesce(max(${dispatchChunks.epoch}), 0)::int` })
-    .from(dispatchChunks)
-    .where(eq(dispatchChunks.campaignId, campaignId));
-  return row?.epoch ?? 0;
+  const [row] = await q.select({ epoch: campaigns.epoch }).from(campaigns).where(eq(campaigns.id, campaignId));
+  if (!row) throw new NotFoundError("Campaign not found");
+  return row.epoch;
 }

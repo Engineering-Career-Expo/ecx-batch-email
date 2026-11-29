@@ -57,6 +57,9 @@ const setRecipients = (recipientIds: string[], status: string) =>
 
 const chunkById = async (campaignId: string) => new Map((await f.chunksOf(campaignId)).map((c) => [c.id, c]));
 
+const campaignEpoch = async (id: string) =>
+  (await sql<{ epoch: number }[]>`select epoch from campaigns where id = ${id}`)[0]!.epoch;
+
 const recipientStatus = async (recipientIds: string[]) =>
   new Set((await sql<{ status: string }[]>`select status from campaign_recipients where id in ${sql(recipientIds)}`).map((r) => r.status));
 
@@ -163,10 +166,12 @@ describe.skipIf(!available)("campaign lifecycle: pause, resume, cancel, retry-fa
       const after = await chunkById(c.id);
       expect(after.get(held.id)).toMatchObject({ status: "QUEUED", epoch: 1, qstash_message_id: `msg_${held.id}_e1` });
       expect(after.get(planned.id)).toMatchObject({ status: "QUEUED", epoch: 1, qstash_message_id: `msg_${planned.id}_e1` });
-      // Its original message is still live in QStash and now passes the gate.
-      expect(after.get(queued.id)).toMatchObject({ status: "QUEUED", qstash_message_id: queued.qstash_message_id });
-      expect(after.get(sent.id)).toMatchObject({ status: "SENT" });
+      // Its original message is still live in QStash and now passes the gate,
+      // so it keeps its epoch and with it that message's dedup ID.
+      expect(after.get(queued.id)).toMatchObject({ status: "QUEUED", epoch: 0, qstash_message_id: queued.qstash_message_id });
+      expect(after.get(sent.id)).toMatchObject({ status: "SENT", epoch: 0 });
       expect(await f.campaignStatus(c.id)).toBe("SENDING");
+      expect(await campaignEpoch(c.id)).toBe(1);
     });
 
     it("opens a strictly higher epoch on every resume, even when nothing was held", async () => {
@@ -179,7 +184,25 @@ describe.skipIf(!available)("campaign lifecycle: pause, resume, cancel, retry-fa
         expect(res.status).toBe(202);
         expect(res.body).toMatchObject({ epoch: expected, republishedChunks: 0 });
         expect(h.watchdog.arm).toHaveBeenLastCalledWith(c.id, expected);
+        expect(await campaignEpoch(c.id)).toBe(expected);
       }
+      // Nothing was republished, so no chunk was moved to a new epoch.
+      expect((await f.chunksOf(c.id)).map((chunk) => chunk.epoch)).toEqual([0]);
+    });
+
+    it("continues from campaigns.epoch, not from the chunks' epochs", async () => {
+      const h = f.harness();
+      const c = await dispatched(h, 50);
+      await setChunk(c.chunks[0]!, "HELD");
+      await sql`update campaigns set status = 'PAUSED', epoch = 7 where id = ${c.id}`;
+
+      const res = await call(h.app, c.id, "resume");
+
+      expect(res.status).toBe(202);
+      expect(res.body).toMatchObject({ epoch: 8, republishedChunks: 1 });
+      expect(h.calls).toEqual([[{ id: c.chunks[0]!.id, epoch: 8 }]]);
+      expect(h.watchdog.arm).toHaveBeenCalledWith(c.id, 8);
+      expect(await campaignEpoch(c.id)).toBe(8);
     });
 
     it("resumes a PAUSED_ERROR campaign", async () => {
@@ -408,9 +431,27 @@ describe.skipIf(!available)("campaign lifecycle: pause, resume, cancel, retry-fa
       expect(await recipientStatus(c.expired.recipient_ids)).toEqual(new Set(["FAILED"]));
 
       const after = await chunkById(c.id);
-      expect(after.get(c.expired.id)!.status).toBe("FAILED");
-      expect(after.get(c.review.id)!.status).toBe("NEEDS_REVIEW");
-      expect((await sql`select failed_count from campaigns where id = ${c.id}`)[0]!.failed_count).toBe(100);
+      expect(after.get(c.expired.id)).toMatchObject({ status: "FAILED", epoch: 0 });
+      expect(after.get(c.review.id)).toMatchObject({ status: "NEEDS_REVIEW", epoch: 0 });
+      expect(after.get(c.sent.id)).toMatchObject({ status: "SENT", epoch: 0 });
+      expect((await sql`select failed_count, epoch from campaigns where id = ${c.id}`)[0]).toMatchObject({
+        failed_count: 100,
+        epoch: 1,
+      });
+    });
+
+    it("shares one epoch sequence with resume", async () => {
+      const h = f.harness();
+      const c = await withFailures(h);
+      expect((await call(h.app, c.id, "retry-failed")).body).toMatchObject({ epoch: 1 });
+
+      expect((await call(h.app, c.id, "pause")).status).toBe(200);
+      const res = await call(h.app, c.id, "resume");
+
+      expect(res.body).toMatchObject({ epoch: 2 });
+      expect(await campaignEpoch(c.id)).toBe(2);
+      // The retried chunk is QUEUED with a live message, so resume leaves it at epoch 1.
+      expect((await chunkById(c.id)).get(c.recent.id)).toMatchObject({ status: "QUEUED", epoch: 1 });
     });
 
     it("reopens a COMPLETED_WITH_ERRORS campaign", async () => {
