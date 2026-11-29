@@ -1,7 +1,6 @@
 import { Readable } from 'node:stream';
 import csvParser from 'csv-parser';
 import ExcelJS from 'exceljs';
-import * as XLSX from 'xlsx';
 import { normalizeWhitespace, sanitizeAndValidateEmail } from './sanitization.js';
 
 export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
@@ -43,7 +42,7 @@ export class UnsupportedUploadFormatError extends Error {
   readonly filename: string;
 
   constructor(filename: string) {
-    super(`Unsupported upload file format for "${filename}". Expected .csv, .xlsx, or .xls`);
+    super(`Unsupported upload file format for "${filename}". Expected .csv or .xlsx`);
     this.name = 'UnsupportedUploadFormatError';
     this.filename = filename;
   }
@@ -167,32 +166,6 @@ function createByteCappedStream(source: NodeJS.ReadableStream | Buffer, maxBytes
     stream: capped,
     getBytesRead: () => bytesRead,
   };
-}
-
-async function readStreamWithinCap(source: NodeJS.ReadableStream | Buffer, maxBytes: number): Promise<Buffer> {
-  const { stream } = createByteCappedStream(source, maxBytes);
-  const chunks: Buffer[] = [];
-
-  return new Promise<Buffer>((resolve, reject) => {
-    let settled = false;
-    const fail = (err: unknown) => {
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    };
-
-    stream.on('error', fail);
-    stream.on('data', (chunk: Buffer) => {
-      chunks.push(chunk);
-    });
-    stream.on('end', () => {
-      if (!settled) {
-        settled = true;
-        resolve(Buffer.concat(chunks));
-      }
-    });
-  });
 }
 
 export async function parseCsvStream(
@@ -337,69 +310,6 @@ export async function parseXlsxStream(
   });
 }
 
-export async function parseXlsStream(
-  source: NodeJS.ReadableStream | Buffer,
-  maxBytes: number = MAX_UPLOAD_BYTES,
-): Promise<StreamingParseResult> {
-  const buffer = await readStreamWithinCap(source, maxBytes);
-  const workbook = XLSX.read(buffer, { type: 'buffer' });
-  const firstSheetName = workbook.SheetNames[0];
-
-  const validRows: ParsedRecipientRow[] = [];
-  const invalidRows: InvalidRecipientRow[] = [];
-  const seenEmails = new Set<string>();
-
-  if (!firstSheetName) {
-    return {
-      validRows,
-      invalidRows,
-      totalRowsRead: 0,
-      bytesRead: buffer.byteLength,
-    };
-  }
-
-  const sheet = workbook.Sheets[firstSheetName];
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    raw: false,
-    defval: '',
-  });
-
-  let headers: string[] = [];
-  let totalRowsRead = 0;
-
-  for (let idx = 0; idx < matrix.length; idx += 1) {
-    const rowNumber = idx + 1;
-    const rowValues = Array.isArray(matrix[idx]) ? matrix[idx] : [];
-
-    if (rowNumber === 1) {
-      headers = rowValues.map((val) =>
-        normalizeHeaderKey(val === null || val === undefined ? '' : String(val)),
-      );
-      continue;
-    }
-
-    if (headers.length === 0) continue;
-
-    totalRowsRead += 1;
-    const record: Record<string, unknown> = {};
-    for (let i = 0; i < headers.length; i += 1) {
-      const key = headers[i];
-      if (!key) continue;
-      record[key] = rowValues[i] ?? '';
-    }
-
-    processRawRecord(rowNumber, record, validRows, invalidRows, seenEmails);
-  }
-
-  return {
-    validRows,
-    invalidRows,
-    totalRowsRead,
-    bytesRead: buffer.byteLength,
-  };
-}
-
 export async function parseRecipientUploadStream(
   filename: string,
   source: NodeJS.ReadableStream | Buffer,
@@ -411,9 +321,6 @@ export async function parseRecipientUploadStream(
   }
   if (lower.endsWith('.xlsx')) {
     return parseXlsxStream(source, maxBytes);
-  }
-  if (lower.endsWith('.xls')) {
-    return parseXlsStream(source, maxBytes);
   }
   throw new UnsupportedUploadFormatError(filename);
 }
