@@ -3,7 +3,6 @@ import { db } from "../../db/index.js";
 import { handlebarsTestRenderer } from "./adapters/handlebars-renderer.js";
 import { createQStashAdapters } from "./adapters/qstash.js";
 import { resendTestEmailSender } from "./adapters/resend.js";
-import { createTestSendStore } from "./adapters/test-send-store.js";
 import { controlConfig } from "./control-config.js";
 import { systemClock, type ControlDeps, type ControlSettings } from "./ports.js";
 
@@ -34,7 +33,6 @@ export function createDefaultControlDeps(): ControlDeps {
     watchdog: queue.watchdog,
     renderer: handlebarsTestRenderer(), // stand-in: services/templates (Eyitayo, Contract 2)
     testSender: resendTestEmailSender(), // stand-in: services/email (Divine)
-    testSends: createTestSendStore(), // stand-in for campaigns.test_* columns (Mary's schema)
     clock: systemClock,
   };
 }

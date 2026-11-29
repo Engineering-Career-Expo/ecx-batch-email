@@ -1,12 +1,12 @@
 import { and, eq, sql } from "drizzle-orm";
 import type { Logger } from "pino";
 import { campaigns } from "../../db/schema.js";
-import { ConflictError, NotFoundError, PublicError } from "../../lib/errors.js";
+import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import { CHUNK_SIZE, planCampaignChunks } from "../ingestion/chunk-planner.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
 import { QSTASH_CONFIG } from "../../config/constants.js";
 import { isSenderDomainAllowed } from "./control-config.js";
-import type { ControlDeps, ControlSettings, Database, TestSendStore } from "./ports.js";
+import type { ControlDeps, ControlSettings, Database } from "./ports.js";
 import { publishPlannedChunks } from "./publish-planned.js";
 import { chunkSummary, countChunks, countRecipients, currentEpoch } from "./queries.js";
 
@@ -100,27 +100,31 @@ function assertReleaseGate(settings: ControlSettings): void {
   }
 }
 
-async function assertTestSent(store: TestSendStore, campaignId: string, templateVersionId: string): Promise<void> {
-  let record;
-  try {
-    record = await store.find(campaignId, templateVersionId);
-  } catch (err) {
-    // Unknown is not "no": report an outage rather than demand a test send
-    // that would not help.
-    throw new PublicError({
-      status: 503,
-      code: "PROVIDER_UNAVAILABLE",
-      message: "Could not verify the test send right now. Try again shortly.",
-      details: { reason: "TEST_SEND_STORE_UNAVAILABLE" },
-      expected: true,
-      cause: err,
-    });
-  }
-  if (!record) {
+/** The campaign columns the preconditions read, before and under the lock. */
+const TEST_GATE_COLUMNS = {
+  status: campaigns.status,
+  templateVersionId: campaigns.templateVersionId,
+  testTemplateVersionId: campaigns.testTemplateVersionId,
+  testSentAt: campaigns.testSentAt,
+};
+
+/**
+ * DISPATCH_FLOW s2 phase 1 step 3: test_sent_at is set and the tested version
+ * is the campaign's current one. Revising the template therefore re-locks
+ * dispatch until a new test is sent.
+ */
+function assertTestSent(campaign: {
+  templateVersionId: string;
+  testTemplateVersionId: string | null;
+  testSentAt: Date | null;
+}): void {
+  if (campaign.testSentAt === null || campaign.testTemplateVersionId !== campaign.templateVersionId) {
     throw conflict(
       DISPATCH_CONFLICT.TEST_SEND_REQUIRED,
-      "Send a test email of the current template version before dispatching.",
-      { templateVersionId }
+      campaign.testSentAt === null
+        ? "Send a test email of the current template version before dispatching."
+        : "The template changed after the test send. Send a new test email before dispatching.",
+      { templateVersionId: campaign.templateVersionId }
     );
   }
 }
@@ -130,15 +134,14 @@ async function planAndLaunch(
   campaignId: string,
   deps: ControlDeps,
   log: Logger,
-  user: AuthenticatedUser,
-  testedVersionId: string
+  user: AuthenticatedUser
 ): Promise<void> {
   const plan = await deps.db.transaction(async (tx) => {
     // Serialises concurrent dispatches of this campaign. Everything below runs
     // on `tx`: the pool may hold a single connection, so touching the pool
     // here would wait on ourselves.
     const [locked] = await tx
-      .select({ status: campaigns.status, templateVersionId: campaigns.templateVersionId })
+      .select(TEST_GATE_COLUMNS)
       .from(campaigns)
       .where(eq(campaigns.id, campaignId))
       .for("update");
@@ -152,15 +155,9 @@ async function planAndLaunch(
         status: locked.status,
       });
     }
-    // The test-send check ran before the lock; the template may have been
-    // swapped since. Only the version that was tested may go out.
-    if (locked.templateVersionId !== testedVersionId) {
-      throw conflict(
-        DISPATCH_CONFLICT.TEST_SEND_REQUIRED,
-        "The template changed after the test send. Send a new test email before dispatching.",
-        { templateVersionId: locked.templateVersionId }
-      );
-    }
+    // Re-checked under the lock: the template may have been swapped since the
+    // pre-check. Only the version that was tested may go out.
+    assertTestSent(locked);
 
     if ((await countRecipients(tx, campaignId, "PENDING")) === 0) {
       throw conflict(DISPATCH_CONFLICT.NO_RECIPIENTS, "The campaign has no pending recipients.");
@@ -188,7 +185,7 @@ async function planAndLaunch(
       .set({ status: "SENDING", updatedAt: sql`now()` })
       .where(and(eq(campaigns.id, campaignId), eq(campaigns.status, "DRAFT")));
 
-    return result;
+    return { ...result, templateVersionId: locked.templateVersionId };
   });
 
   // No dispatched_by/at columns: the structured log is the audit record.
@@ -196,7 +193,7 @@ async function planAndLaunch(
     {
       event: "campaign.dispatched",
       userId: user.id,
-      templateVersionId: testedVersionId,
+      templateVersionId: plan.templateVersionId,
       plannedChunks: plan.chunkCount,
       plannedRecipients: plan.plannedRecipientsCount,
       suppressedRecipients: plan.suppressedRecipientsCount,
@@ -254,7 +251,7 @@ export async function dispatchCampaign(
   log: Logger
 ): Promise<DispatchResult> {
   const [campaign] = await deps.db
-    .select({ status: campaigns.status, templateVersionId: campaigns.templateVersionId })
+    .select(TEST_GATE_COLUMNS)
     .from(campaigns)
     .where(eq(campaigns.id, campaignId))
     .limit(1);
@@ -276,7 +273,7 @@ export async function dispatchCampaign(
   }
 
   assertReleaseGate(deps.settings);
-  await assertTestSent(deps.testSends, campaignId, campaign.templateVersionId);
-  await planAndLaunch(campaignId, deps, log, user, campaign.templateVersionId);
+  assertTestSent(campaign);
+  await planAndLaunch(campaignId, deps, log, user);
   return publishAndReport(campaignId, deps, log);
 }

@@ -12,13 +12,6 @@ import { env, type Env } from "../../config/env.js";
 /** One DNS hostname: labels of 1-63 [a-z0-9-], not starting or ending with "-". */
 const HOSTNAME = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
-/**
- * How long a successful test send keeps dispatch unlocked. When it lapses,
- * dispatch refuses with TEST_SEND_REQUIRED and the user simply sends another
- * test, so expiry can only ever block a dispatch, never wrongly allow one.
- */
-export const TEST_SEND_VALIDITY_SECONDS = 7 * 24 * 60 * 60;
-
 const domainList = z
   .string()
   .default("")

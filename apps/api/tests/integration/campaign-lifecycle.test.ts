@@ -24,7 +24,7 @@ const call = (app: Express, campaignId: string, action: Action, who: "admin" | "
  */
 async function dispatched(h: ReturnType<typeof f.harness>, recipients = 350) {
   const campaign = await f.createCampaign({ recipients });
-  await f.markTested(h.deps, campaign.id);
+  await f.markTested(campaign.id);
   const res = await call(h.app, campaign.id, "dispatch");
   expect(res.status).toBe(202);
   vi.mocked(h.publisher.publishCampaignChunks).mockClear();
@@ -337,7 +337,7 @@ describe.skipIf(!available)("campaign lifecycle: pause, resume, cancel, retry-fa
     it("cancels a DRAFT campaign, and nothing can be dispatched or resumed afterwards", async () => {
       const h = f.harness();
       const c = await f.createCampaign({ recipients: 5 });
-      await f.markTested(h.deps, c.id);
+      await f.markTested(c.id);
 
       const res = await call(h.app, c.id, "cancel");
       expect(res.body).toMatchObject({ changed: true, cancelledChunks: 0, cancelledRecipients: 5 });

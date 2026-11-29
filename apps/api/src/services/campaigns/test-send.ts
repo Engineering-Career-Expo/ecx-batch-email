@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import type { Logger } from "pino";
 import { API_V1_PREFIX, ROUTES } from "../../config/constants.js";
 import { env } from "../../config/env.js";
@@ -14,7 +14,8 @@ import { TemplateRenderError, TestEmailProviderError, type ControlDeps } from ".
  *
  * Renders the campaign's current template version with a sample recipient's
  * merge data, sends ONE email to the caller's own inbox, and records the test
- * send for that exact version, which is what unlocks dispatch.
+ * send for that exact version (campaigns.test_sent_at / test_sent_by /
+ * test_template_version_id), which is what unlocks dispatch.
  *
  * There is deliberately no recipient parameter: the address is always the
  * authenticated user's, so this endpoint cannot be used to mail arbitrary
@@ -172,21 +173,23 @@ export async function sendTestEmail(
     });
   }
 
-  const sentAt = deps.clock.now().toISOString();
-
-  // Keyed by the version actually rendered. If the template was swapped while
+  // Records the version actually rendered. If the template was swapped while
   // this ran, the record is still true, just for a version that is no longer
-  // current, and dispatch (which compares against the current version under
-  // a row lock) will ask for a new test. No stale unlock is possible.
+  // current, and dispatch (which compares test_template_version_id with
+  // template_version_id under a row lock) will ask for a new test. No stale
+  // unlock is possible.
+  let recorded: { testSentAt: Date | null } | undefined;
   try {
-    await deps.testSends.record({
-      campaignId,
-      templateVersionId: campaign.templateVersionId,
-      sentBy: user.id,
-      sentTo: user.email,
-      messageId,
-      sentAt,
-    });
+    [recorded] = await db
+      .update(campaigns)
+      .set({
+        testSentAt: sql`now()`,
+        testSentBy: user.id,
+        testTemplateVersionId: campaign.templateVersionId,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(campaigns.id, campaignId))
+      .returning({ testSentAt: campaigns.testSentAt });
   } catch (err) {
     log.error({ err, messageId }, "Test email sent but the test send could not be recorded");
     throw new PublicError({
@@ -198,6 +201,9 @@ export async function sendTestEmail(
       cause: err,
     });
   }
+  // Deleted while the email was being sent: nothing is left to unlock.
+  if (!recorded?.testSentAt) throw new NotFoundError("Campaign not found");
+  const sentAt = recorded.testSentAt.toISOString();
 
   log.info(
     { event: "campaign.test_sent", userId: user.id, templateVersionId: campaign.templateVersionId, messageId },

@@ -148,35 +148,6 @@ export class TestEmailProviderError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Test-send lock
-// ---------------------------------------------------------------------------
-
-export interface TestSendRecord {
-  campaignId: string;
-  /** The version that was rendered. Dispatch requires it to equal the campaign's current version. */
-  templateVersionId: string;
-  sentBy: string;
-  sentTo: string;
-  messageId: string;
-  /** ISO-8601. */
-  sentAt: string;
-}
-
-/**
- * Where the "a successful test send exists for this exact template version"
- * fact lives. Keyed by (campaignId, templateVersionId), so editing the
- * template can never inherit an older version's test.
- *
- * It is a gate, so it must fail closed: a lost or expired record only ever
- * blocks dispatch until another test is sent, never lets an untested version
- * through.
- */
-export interface TestSendStore {
-  record(entry: TestSendRecord): Promise<void>;
-  find(campaignId: string, templateVersionId: string): Promise<TestSendRecord | null>;
-}
-
-// ---------------------------------------------------------------------------
 
 export interface Clock {
   now(): Date;
@@ -203,6 +174,5 @@ export interface ControlDeps {
   watchdog: WatchdogScheduler;
   renderer: TestEmailRenderer;
   testSender: TestEmailSender;
-  testSends: TestSendStore;
   clock: Clock;
 }

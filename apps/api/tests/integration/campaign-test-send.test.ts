@@ -3,6 +3,7 @@ import type { Express, RequestHandler } from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "../../src/config/env.js";
+import { db } from "../../src/db/index.js";
 import { verifyUnsubscribeToken } from "../../src/lib/tokens.js";
 import {
   TestEmailProviderError,
@@ -10,7 +11,7 @@ import {
   type TestEmailSender,
 } from "../../src/services/campaigns/ports.js";
 import { testSendIdempotencyKey } from "../../src/services/campaigns/test-send.js";
-import { NOW, createControlPlaneFixtures } from "../helpers/control-plane.js";
+import { createControlPlaneFixtures } from "../helpers/control-plane.js";
 import { databaseAvailable } from "../helpers/db.js";
 
 const available = await databaseAvailable();
@@ -65,7 +66,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
       sentTo: principals.admin.email,
       testedTemplateVersionId: ids.v1,
       usedSampleRecipient: true,
-      sentAt: NOW.toISOString(),
+      sentAt: expect.any(String),
     });
 
     expect(sent).toHaveLength(1);
@@ -92,11 +93,25 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     });
     expect(email.headers["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
 
-    expect(await deps.testSends.find(campaign.id, ids.v1)).toMatchObject({
-      sentBy: principals.admin.id,
-      sentTo: principals.admin.email,
-      messageId: "re_1",
-    });
+    // Recorded on the campaign row, for the version that was rendered.
+    const recorded = await f.testSendOf(campaign.id);
+    expect(recorded).toMatchObject({ test_sent_by: principals.admin.id, test_template_version_id: ids.v1 });
+    expect(recorded!.test_sent_at).toBeInstanceOf(Date);
+    expect(res.body.sentAt).toBe(recorded!.test_sent_at!.toISOString());
+  });
+
+  it("overwrites an earlier test with the latest tester and version", async () => {
+    const { app } = f.harness();
+    const campaign = await f.createCampaign();
+    expect((await testSend(app, campaign.id, "lead")).status).toBe(200);
+    const first = (await f.testSendOf(campaign.id))!;
+
+    await f.sql`update campaigns set template_version_id = ${ids.v2} where id = ${campaign.id}`;
+    expect((await testSend(app, campaign.id)).status).toBe(200);
+
+    const second = (await f.testSendOf(campaign.id))!;
+    expect(second).toMatchObject({ test_sent_by: principals.admin.id, test_template_version_id: ids.v2 });
+    expect(second.test_sent_at!.getTime()).toBeGreaterThanOrEqual(first.test_sent_at!.getTime());
   });
 
   it("always sends to the caller, whatever the body says", async () => {
@@ -207,7 +222,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     const { sender } = recordingSender(async () => {
       throw new TestEmailProviderError("The from address is not verified", 403);
     });
-    const { app, deps } = f.harness({ testSender: sender });
+    const { app } = f.harness({ testSender: sender });
     const campaign = await f.createCampaign();
 
     const res = await testSend(app, campaign.id);
@@ -215,7 +230,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     expect(res.status).toBe(422);
     expect(res.body.error.details).toEqual({ reason: "PROVIDER_REJECTED", providerStatus: 403 });
     expect(res.body.error.message).toContain("The from address is not verified");
-    expect(await deps.testSends.find(campaign.id, ids.v1)).toBeNull();
+    expect(await f.testSendOf(campaign.id)).toEqual({ test_sent_at: null, test_sent_by: null, test_template_version_id: null });
   });
 
   it("maps provider unavailability to 502 and records nothing", async () => {
@@ -223,26 +238,33 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
       const { sender } = recordingSender(async () => {
         throw new TestEmailProviderError("down", providerStatus);
       });
-      const { app, deps } = f.harness({ testSender: sender });
+      const { app } = f.harness({ testSender: sender });
       const campaign = await f.createCampaign();
 
       const res = await testSend(app, campaign.id);
 
       expect(res.status).toBe(502);
       expect(res.body.error.details).toEqual({ reason: "PROVIDER_UNAVAILABLE", providerStatus });
-      expect(await deps.testSends.find(campaign.id, ids.v1)).toBeNull();
+      expect(await f.testSendOf(campaign.id)).toEqual({ test_sent_at: null, test_sent_by: null, test_template_version_id: null });
     }
   });
 
   it("says so when the email went out but could not be recorded", async () => {
-    const { app } = f.harness({
-      testSends: { record: vi.fn(async () => Promise.reject(new Error("ECONNREFUSED"))), find: vi.fn(async () => null) },
+    // The database fails only for the write that records the test send.
+    const failingWrites = new Proxy(db, {
+      get(target, key) {
+        if (key === "update") return () => { throw new Error("ECONNREFUSED"); };
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
     });
+    const { app } = f.harness({ db: failingWrites });
     const campaign = await f.createCampaign();
 
     const res = await testSend(app, campaign.id);
 
     expect(res.status).toBe(503);
     expect(res.body.error.details).toEqual({ reason: "TEST_SEND_NOT_RECORDED", messageId: "re_test" });
+    expect((await f.testSendOf(campaign.id))!.test_sent_at).toBeNull();
   });
 });

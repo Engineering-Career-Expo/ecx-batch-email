@@ -6,7 +6,6 @@ import { createRequireAuth, type AuthPrincipal } from "../../src/api/middlewares
 import { db } from "../../src/db/index.js";
 import { signAccessToken } from "../../src/lib/tokens.js";
 import { handlebarsTestRenderer } from "../../src/services/campaigns/adapters/handlebars-renderer.js";
-import { memoryTestSendStore } from "../../src/services/campaigns/adapters/test-send-store.js";
 import type {
   ChunkPublisher,
   ControlDeps,
@@ -72,11 +71,11 @@ export function createControlPlaneFixtures(label: string) {
 
   const principals = {
     admin: {
-      id: randomUUID(), email: "admin@ecx.test", fullName: "Ada Admin",
+      id: randomUUID(), email: `admin-${run}@ecx.test`, fullName: "Ada Admin",
       role: "ADMIN", trackIds: [], tokenVersion: 0, isActive: true,
     },
     lead: {
-      id: randomUUID(), email: "lead@ecx.test", fullName: "Lee Lead",
+      id: randomUUID(), email: `lead-${run}@ecx.test`, fullName: "Lee Lead",
       role: "TRACK_LEAD", trackIds: [ids.trackA], tokenVersion: 0, isActive: true,
     },
   } satisfies Record<string, AuthPrincipal>;
@@ -92,6 +91,15 @@ export function createControlPlaneFixtures(label: string) {
   async function setup(templates: { v1?: { subject: string; html: string }; v2?: { subject: string; html: string } } = {}) {
     tokens.admin = await signAccessToken({ sub: principals.admin.id, tv: 0 });
     tokens.lead = await signAccessToken({ sub: principals.lead.id, tv: 0 });
+
+    // Real rows: test_sent_by, dispatched_by, paused_by and cancelled_by
+    // reference users(id). Auth itself is still resolved by loadUser.
+    for (const p of Object.values(principals)) {
+      await sql`
+        insert into users (id, email, full_name, role, track_ids)
+        values (${p.id}, ${p.email}, ${p.fullName}, ${p.role}, ${p.trackIds as string[]}::uuid[])
+      `;
+    }
 
     const v1 = templates.v1 ?? { subject: "Hi {{recipient_name}}", html: "<p>Hi {{recipient_name}}</p>" };
     const v2 = templates.v2 ?? { subject: "Hello {{recipient_name}}", html: "<p>Hello {{recipient_name}}</p>" };
@@ -118,6 +126,7 @@ export function createControlPlaneFixtures(label: string) {
     await sql`delete from template_versions where template_id = ${ids.template}`;
     await sql`delete from templates where id = ${ids.template}`;
     await sql`delete from tracks where id in ${sql([ids.trackA, ids.trackB])}`;
+    await sql`delete from users where id in ${sql(Object.values(principals).map((p) => p.id))}`;
     await sql.end({ timeout: 5 }).catch(() => undefined);
   }
 
@@ -182,7 +191,6 @@ export function createControlPlaneFixtures(label: string) {
       watchdog,
       renderer: handlebarsTestRenderer(),
       testSender: { send: vi.fn(async () => ({ messageId: "re_test" })) },
-      testSends: memoryTestSendStore({ now: () => NOW }),
       clock: { now: () => NOW },
       ...overrides,
     };
@@ -197,16 +205,20 @@ export function createControlPlaneFixtures(label: string) {
     return { app, deps, publisher: deps.publisher, watchdog: deps.watchdog, calls };
   }
 
-  async function markTested(deps: ControlDeps, campaignId: string, templateVersionId = ids.v1) {
-    await deps.testSends.record({
-      campaignId,
-      templateVersionId,
-      sentBy: principals.admin.id,
-      sentTo: principals.admin.email,
-      messageId: "re_test",
-      sentAt: NOW.toISOString(),
-    });
+  /** What a successful test send of `templateVersionId` leaves on the campaign row. */
+  async function markTested(campaignId: string, templateVersionId = ids.v1) {
+    await sql`
+      update campaigns
+      set test_sent_at = now(), test_sent_by = ${principals.admin.id}, test_template_version_id = ${templateVersionId}
+      where id = ${campaignId}
+    `;
   }
+
+  /** The test-send columns of a campaign. */
+  const testSendOf = async (campaignId: string) =>
+    (await sql<{ test_sent_at: Date | null; test_sent_by: string | null; test_template_version_id: string | null }[]>`
+      select test_sent_at, test_sent_by, test_template_version_id from campaigns where id = ${campaignId}
+    `)[0];
 
   const bearer = (who: Who) => `Bearer ${tokens[who]}`;
 
@@ -224,5 +236,6 @@ export function createControlPlaneFixtures(label: string) {
     recipientStatuses,
     harness,
     markTested,
+    testSendOf,
   };
 }

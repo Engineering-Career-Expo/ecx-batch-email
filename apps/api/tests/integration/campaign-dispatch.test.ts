@@ -53,7 +53,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
   it("lets a track lead dispatch a campaign in their own track", async () => {
     const { app, deps } = f.harness();
     const campaign = await f.createCampaign({ trackId: ids.trackA });
-    await f.markTested(deps, campaign.id);
+    await f.markTested(campaign.id);
 
     expect((await dispatch(app, campaign.id, "lead")).status).toBe(202);
   });
@@ -93,7 +93,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
   it("refuses when the template changed after the test send", async () => {
     const { app, deps } = f.harness();
     const campaign = await f.createCampaign({ versionId: ids.v1 });
-    await f.markTested(deps, campaign.id, ids.v1);
+    await f.markTested(campaign.id, ids.v1);
     await f.sql`update campaigns set template_version_id = ${ids.v2} where id = ${campaign.id}`;
 
     const res = await dispatch(app, campaign.id);
@@ -106,7 +106,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     const closed = f.harness();
     closed.deps.settings = { ...closed.deps.settings, enforceReleaseGate: true, dnsReleaseGatePassed: false };
     const campaign = await f.createCampaign();
-    await f.markTested(closed.deps, campaign.id);
+    await f.markTested(campaign.id);
 
     const res = await dispatch(closed.app, campaign.id);
     expect(res.status).toBe(409);
@@ -115,7 +115,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
 
     const open = f.harness();
     open.deps.settings = { ...open.deps.settings, enforceReleaseGate: true, dnsReleaseGatePassed: true };
-    await f.markTested(open.deps, campaign.id);
+    await f.markTested(campaign.id);
     expect((await dispatch(open.app, campaign.id)).status).toBe(202);
   });
 
@@ -123,7 +123,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     const { app, deps } = f.harness();
     deps.settings = { ...deps.settings, allowedSenderDomains: ["mail.ecx.com.ng"] };
     const campaign = await f.createCampaign();
-    await f.markTested(deps, campaign.id);
+    await f.markTested(campaign.id);
 
     const res = await dispatch(app, campaign.id);
     expect(res.status).toBe(409);
@@ -133,7 +133,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
   it("refuses a campaign with no pending recipients", async () => {
     const { app, deps } = f.harness();
     const campaign = await f.createCampaign({ recipients: 0 });
-    await f.markTested(deps, campaign.id);
+    await f.markTested(campaign.id);
 
     const res = await dispatch(app, campaign.id);
     expect(res.status).toBe(409);
@@ -144,7 +144,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     const { app, deps, publisher } = f.harness();
     const campaign = await f.createCampaign({ recipients: 3 });
     await f.suppress(campaign.email(1), campaign.email(2), campaign.email(3));
-    await f.markTested(deps, campaign.id);
+    await f.markTested(campaign.id);
 
     const res = await dispatch(app, campaign.id);
 
@@ -165,15 +165,15 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     expect(res.body.error.details).toMatchObject({ reason: "INVALID_STATUS", status: "PAUSED" });
   });
 
-  it("reports an unreachable test-send store as 503, not as a missing test", async () => {
-    const { app } = f.harness({
-      testSends: { record: vi.fn(), find: vi.fn(async () => Promise.reject(new Error("ECONNREFUSED"))) },
-    });
+  it("requires test_sent_at, not only a matching tested version", async () => {
+    const { app } = f.harness();
     const campaign = await f.createCampaign();
+    await f.sql`update campaigns set test_template_version_id = ${ids.v1} where id = ${campaign.id}`;
 
     const res = await dispatch(app, campaign.id);
-    expect(res.status).toBe(503);
-    expect(res.body.error.details.reason).toBe("TEST_SEND_STORE_UNAVAILABLE");
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.details).toMatchObject({ reason: "TEST_SEND_REQUIRED", templateVersionId: ids.v1 });
     expect(await f.campaignStatus(campaign.id)).toBe("DRAFT");
   });
 
@@ -183,7 +183,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     const { app, deps, publisher, watchdog, calls } = f.harness();
     const campaign = await f.createCampaign({ recipients: 251 });
     await f.suppress(campaign.email(2));
-    await f.markTested(deps, campaign.id);
+    await f.markTested(campaign.id);
 
     const res = await dispatch(app, campaign.id);
 
@@ -226,7 +226,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
   it("refuses a second dispatch once everything is queued", async () => {
     const { app, deps, publisher } = f.harness();
     const campaign = await f.createCampaign();
-    await f.markTested(deps, campaign.id);
+    await f.markTested(campaign.id);
     expect((await dispatch(app, campaign.id)).status).toBe(202);
 
     const again = await dispatch(app, campaign.id);
@@ -238,7 +238,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
   it("still dispatches when the watchdog cannot be armed", async () => {
     const { app, deps } = f.harness({ watchdog: { arm: vi.fn(async () => Promise.reject(new Error("QStash down"))) } });
     const campaign = await f.createCampaign();
-    await f.markTested(deps, campaign.id);
+    await f.markTested(campaign.id);
 
     const res = await dispatch(app, campaign.id);
     expect(res.status).toBe(202);
@@ -262,7 +262,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
       };
       const { app, deps } = f.harness({ publisher });
       const campaign = await f.createCampaign({ recipients: 10_050 }); // 101 chunks: two publish pages
-      await f.markTested(deps, campaign.id);
+      await f.markTested(campaign.id);
 
       const first = await dispatch(app, campaign.id);
 
@@ -303,7 +303,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
       const { app, deps } = f.harness({ publisher });
       const campaign = await f.createCampaign({ recipients: 10_050 });
       campaignId = campaign.id;
-      await f.markTested(deps, campaign.id);
+      await f.markTested(campaign.id);
 
       const res = await dispatch(app, campaign.id);
 
@@ -318,7 +318,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
   it("plans exactly one chunk set under concurrent dispatches", async () => {
     const { app, deps } = f.harness();
     const campaign = await f.createCampaign({ recipients: 250 });
-    await f.markTested(deps, campaign.id);
+    await f.markTested(campaign.id);
 
     const responses = await Promise.all([dispatch(app, campaign.id), dispatch(app, campaign.id), dispatch(app, campaign.id)]);
 
