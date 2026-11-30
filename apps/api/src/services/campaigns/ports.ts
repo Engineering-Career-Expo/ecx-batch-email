@@ -6,12 +6,15 @@ import type { db as defaultDb } from "../../db/index.js";
  * depend only on these interfaces; implementations are injected.
  *
  *   ChunkPublisher / MessageCanceller / WatchdogScheduler   queue (Divine, Contract 3)
- *   TestEmailRenderer                                       templates (Eyitayo, Contract 2)
  *   TestEmailSender                                         email provider (Divine)
  *
  * Until those modules exist on `development`, default adapters in ./adapters
  * satisfy these ports. Adopting the owner's implementation is a wiring change
  * in one place; no service code changes.
+ *
+ * Templates (Contract 2) is no longer among them: services/templates is on
+ * `development`, so test-send renders through its renderPreview directly and
+ * the renderer port, with its stand-in adapter, is gone.
  */
 
 export type Database = typeof defaultDb;
@@ -79,30 +82,18 @@ export interface WatchdogScheduler {
 // Test send
 // ---------------------------------------------------------------------------
 
-export interface RenderableTemplateVersion {
-  subject: string;
-  compiledHtml: string;
-}
-
 export interface RenderedEmail {
   subject: string;
   html: string;
   text: string;
 }
 
-export interface TestEmailRenderer {
-  /**
-   * Pure. Merge values are HTML-escaped in the body. Rejects a template that
-   * cannot be compiled or rendered with TemplateRenderError.
-   */
-  render(version: RenderableTemplateVersion, variables: Readonly<Record<string, unknown>>): RenderedEmail;
-}
-
 /** The stored template is malformed. A content problem the user must fix, not a server fault. */
 export class TemplateRenderError extends Error {
   constructor(
     message: string,
-    readonly part: "subject" | "html",
+    /** Which half failed, where the renderer can tell them apart. */
+    readonly part?: "subject" | "html",
     options?: { cause?: unknown }
   ) {
     super(message, options);
@@ -172,7 +163,6 @@ export interface ControlDeps {
   publisher: ChunkPublisher;
   canceller: MessageCanceller;
   watchdog: WatchdogScheduler;
-  renderer: TestEmailRenderer;
   testSender: TestEmailSender;
   clock: Clock;
 }

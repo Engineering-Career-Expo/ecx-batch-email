@@ -7,7 +7,9 @@ import { campaignRecipients, campaigns, templateVersions } from "../../db/schema
 import { ConflictError, NotFoundError, PublicError } from "../../lib/errors.js";
 import { createUnsubscribeToken } from "../../lib/tokens.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
-import { TemplateRenderError, TestEmailProviderError, type ControlDeps } from "./ports.js";
+import { renderPreview } from "../templates/index.js";
+import type { TemplateVersion } from "../templates/types.js";
+import { TemplateRenderError, TestEmailProviderError, type ControlDeps, type RenderedEmail } from "./ports.js";
 
 /**
  * POST /api/v1/campaigns/:id/test-send (PRD v2 s6.3; DISPATCH_FLOW s2 phase 1).
@@ -74,6 +76,55 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
 
+const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+export interface TestRenderInput {
+  version: TemplateVersion;
+  /** Who the rendered copy addresses: the sample recipient, or the tester. */
+  recipient: { email: string; fullName?: string | null };
+  /** The sample recipient's spreadsheet columns. */
+  sampleData?: Record<string, unknown>;
+}
+
+/**
+ * Renders the test email through services/templates (Contract 2) — the same
+ * renderChunk path the real send uses, so the catalog helpers ({{default}},
+ * {{formatDate}}, ...) are registered and anything that renders here renders
+ * in production. It replaced a stand-in Handlebars renderer that had none.
+ *
+ * renderPreview leaves the IN-BODY unsubscribe link inert ("#"); the real
+ * signed URL still travels in the List-Unsubscribe header sendTestEmail sets.
+ *
+ * Exported so the mapping and the error contract are testable without a
+ * database: a render failure must reach the route as TemplateRenderError (422),
+ * never as an unhandled Handlebars throw (500).
+ */
+export function renderTestEmail({ version, recipient, sampleData }: TestRenderInput): RenderedEmail {
+  let rendered: RenderedEmail;
+  try {
+    rendered = renderPreview({
+      templateVersion: version,
+      // "" rather than null: renderPreview substitutes a placeholder person
+      // ("Ada Lovelace") for a missing name, which has no business turning up
+      // in a test email. Empty makes {{default first_name "..."}} fall back the
+      // way it will for a spreadsheet row with no name in it.
+      recipient: { email: recipient.email, fullName: recipient.fullName ?? "" },
+      sampleData,
+    });
+  } catch (err) {
+    throw new TemplateRenderError(`The template could not be rendered: ${errorMessage(err)}`, undefined, {
+      cause: err,
+    });
+  }
+
+  // A header cannot be empty, and an empty subject in an inbox reads as broken.
+  if (rendered.subject.trim() === "") {
+    throw new TemplateRenderError("The subject renders to an empty string", "subject");
+  }
+
+  return rendered;
+}
+
 export async function sendTestEmail(
   campaignId: string,
   user: AuthenticatedUser,
@@ -124,16 +175,21 @@ export async function sendTestEmail(
   // never matches a campaign_recipients row.
   const unsubscribe = unsubscribeUrl(createUnsubscribeToken({ campaignId, recipientId: user.id }));
 
-  const variables: Record<string, unknown> = {
-    ...asRecord(sample?.mergeData),
-    ...(sample ? { recipient_name: sample.recipientName, email: sample.email } : {}),
-    // System values last, so a spreadsheet column cannot replace them.
-    unsubscribe_url: unsubscribe,
-  };
-
   let rendered;
   try {
-    rendered = deps.renderer.render({ subject: campaign.subject, compiledHtml: campaign.compiledHtml }, variables);
+    rendered = renderTestEmail({
+      version: {
+        id: campaign.templateVersionId,
+        subject: campaign.subject,
+        compiledHtml: campaign.compiledHtml,
+      },
+      // No recipients uploaded yet: address the copy to the tester rather than
+      // to the renderer's placeholder person.
+      recipient: sample
+        ? { email: sample.email, fullName: sample.recipientName }
+        : { email: user.email, fullName: user.fullName },
+      sampleData: asRecord(sample?.mergeData),
+    });
   } catch (err) {
     if (err instanceof TemplateRenderError) {
       throw new PublicError({

@@ -5,7 +5,6 @@ import { createApp } from "../../src/api/app.js";
 import { createRequireAuth, type AuthPrincipal } from "../../src/api/middlewares/auth.js";
 import { db } from "../../src/db/index.js";
 import { signAccessToken } from "../../src/lib/tokens.js";
-import { handlebarsTestRenderer } from "../../src/services/campaigns/adapters/handlebars-renderer.js";
 import type {
   ChunkPublisher,
   ControlDeps,
@@ -189,7 +188,6 @@ export function createControlPlaneFixtures(label: string) {
       publisher,
       canceller: { cancelMessages: vi.fn(async (messageIds: readonly string[]) => messageIds.length) },
       watchdog,
-      renderer: handlebarsTestRenderer(),
       testSender: { send: vi.fn(async () => ({ messageId: "re_test" })) },
       clock: { now: () => NOW },
       ...overrides,

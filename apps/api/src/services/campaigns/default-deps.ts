@@ -1,6 +1,5 @@
 import { env } from "../../config/env.js";
 import { db } from "../../db/index.js";
-import { handlebarsTestRenderer } from "./adapters/handlebars-renderer.js";
 import { createQStashAdapters } from "./adapters/qstash.js";
 import { resendTestEmailSender } from "./adapters/resend.js";
 import { controlConfig } from "./control-config.js";
@@ -31,7 +30,6 @@ export function createDefaultControlDeps(): ControlDeps {
     publisher: queue.publisher,
     canceller: queue.canceller,
     watchdog: queue.watchdog,
-    renderer: handlebarsTestRenderer(), // stand-in: services/templates (Eyitayo, Contract 2)
     testSender: resendTestEmailSender(), // stand-in: services/email (Divine)
     clock: systemClock,
   };
