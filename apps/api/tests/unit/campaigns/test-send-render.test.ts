@@ -6,27 +6,31 @@ import { compileTemplate } from "../../../src/services/templates/compiler.js";
 import type { TemplateVersion } from "../../../src/services/templates/types.js";
 
 /**
- * Test-send renders through services/templates (renderPreview), not the
- * stand-in Handlebars renderer it used before #8 merged. The stand-in
- * registered no helpers, and every catalog template uses {{default}} or
- * {{formatDate}}, so test-sending one threw "Missing helper" — a failure only a
- * real test send would have surfaced. These exercise the exact call
- * sendTestEmail makes, without a database.
+ * Test-send renders through services/templates (renderChunk), not the stand-in
+ * Handlebars renderer it used before #8 merged. The stand-in registered no
+ * helpers, and every catalog template uses {{default}} or {{formatDate}}, so
+ * test-sending one threw "Missing helper" — a failure only a real test send
+ * would have surfaced. These exercise the exact call sendTestEmail makes,
+ * without a database.
  */
+const UNSUBSCRIBE = "https://api.test/api/v1/unsubscribe?token=tok-tester";
+const FROM = '"ECX 7.0 Team" <noreply@ecx.com.ng>';
+const TESTER = { email: "lead@ecx.test", fullName: "Lee Lead" };
+
 const versionOf = (slug: string): TemplateVersion => {
   const compiled = compileTemplate(getCatalogTemplate(slug)!);
   return { id: `v-${slug}`, subject: compiled.subject, compiledHtml: compiled.compiledHtml };
 };
 
-const TESTER = { email: "lead@ecx.test", fullName: "Lee Lead" };
+const render = (
+  version: TemplateVersion,
+  recipient: { email: string; fullName?: string | null } = TESTER,
+  sampleData?: Record<string, unknown>
+) => renderTestEmail({ version, campaignId: "camp-1", from: FROM, unsubscribeUrl: UNSUBSCRIBE, recipient, sampleData });
 
 describe("renderTestEmail on the template catalog", () => {
   it.each(TEMPLATE_CATALOG.map((template) => template.slug))("renders %s with its helpers", (slug) => {
-    const rendered = renderTestEmail({
-      version: versionOf(slug),
-      recipient: TESTER,
-      sampleData: getCatalogTemplate(slug)!.sampleData,
-    });
+    const rendered = render(versionOf(slug), TESTER, getCatalogTemplate(slug)!.sampleData);
 
     const whole = `${rendered.subject}\n${rendered.html}\n${rendered.text}`;
     expect(whole).not.toMatch(/Missing helper/i);
@@ -39,11 +43,11 @@ describe("renderTestEmail on the template catalog", () => {
   // {{formatDate interview_at "short"}} sits in this template's SUBJECT, so a
   // missing helper there fails before the body is ever reached.
   it("runs formatDate in the subject and the body", () => {
-    const rendered = renderTestEmail({
-      version: versionOf("interview-invitation"),
-      recipient: TESTER,
-      sampleData: getCatalogTemplate("interview-invitation")!.sampleData,
-    });
+    const rendered = render(
+      versionOf("interview-invitation"),
+      TESTER,
+      getCatalogTemplate("interview-invitation")!.sampleData
+    );
 
     expect(rendered.subject).not.toContain("formatDate");
     expect(rendered.subject).toMatch(/\d/);
@@ -56,35 +60,45 @@ describe("renderTestEmail on the template catalog", () => {
     const version = versionOf("interview-invitation");
     const sampleData = getCatalogTemplate("interview-invitation")!.sampleData;
 
-    const named = renderTestEmail({ version, recipient: TESTER, sampleData });
-    const anonymous = renderTestEmail({ version, recipient: { email: "nobody@ecx.test" }, sampleData });
+    const named = render(version, TESTER, sampleData);
+    const anonymous = render(version, { email: "", fullName: null }, sampleData);
 
     expect(named.text).toContain("Hi Lee,");
     expect(anonymous.text).toContain("Hi there,");
   });
 
-  // renderPreview deliberately makes the in-body link inert; the real signed
-  // URL travels in the List-Unsubscribe header that sendTestEmail sets.
-  it("leaves the in-body unsubscribe link inert", () => {
-    const rendered = renderTestEmail({
-      version: versionOf("general-announcement"),
-      recipient: TESTER,
-      sampleData: getCatalogTemplate("general-announcement")!.sampleData,
+  // A test email carries a REAL signed link, unlike the dashboard preview,
+  // which renderPreview renders inert. Harmless: sendTestEmail signs it with
+  // the tester's user id, which matches no campaign_recipients row.
+  it("puts the tester's signed unsubscribe link in the body", () => {
+    const rendered = render(
+      versionOf("general-announcement"),
+      TESTER,
+      getCatalogTemplate("general-announcement")!.sampleData
+    );
+
+    // The href escapes "=" as "&#x3D;", which is valid HTML and which mail
+    // clients resolve, so the unescaped URL is asserted on the text part.
+    expect(rendered.html).toContain("api.test/api/v1/unsubscribe");
+    expect(rendered.html).not.toContain('href="#"');
+    expect(rendered.text).toContain(UNSUBSCRIBE);
+  });
+
+  // System variables are applied last by the templates module.
+  it("does not let a spreadsheet column replace the unsubscribe link", () => {
+    const rendered = render(versionOf("general-announcement"), TESTER, {
+      ...getCatalogTemplate("general-announcement")!.sampleData,
+      unsubscribe_url: "https://evil.example",
     });
 
-    expect(rendered.html).toContain('href="#"');
-    expect(rendered.html).not.toContain("/api/v1/unsubscribe");
+    expect(rendered.html).not.toContain("evil.example");
+    expect(rendered.text).toContain(UNSUBSCRIBE);
   });
 });
 
 describe("renderTestEmail error contract", () => {
   // An unknown helper can no longer even be saved: compileTemplate rejects one
-  // at save time ("Unknown helper ... Available helpers: ..."), which is a
-  // stronger guarantee than rendering it correctly. What can still reach the
-  // renderer is a compiled_html stored before that check existed, so the wrap
-  // is exercised with a malformed stored body. The route answers 422 on
-  // TemplateRenderError; a raw Handlebars throw would be a 500 on a content
-  // problem the user has to fix.
+  // at save time, which is a stronger guarantee than rendering it correctly.
   it("rejects an unknown helper at compile time, before anything is stored", () => {
     expect(() =>
       compileTemplate({
@@ -94,14 +108,13 @@ describe("renderTestEmail error contract", () => {
     ).toThrow(/Unknown helper/);
   });
 
+  // What can still reach the renderer is a compiled_html stored before that
+  // check existed. The route answers 422 on TemplateRenderError; a raw
+  // Handlebars throw would be a 500 on a content problem the user must fix.
   it("wraps a malformed stored template as TemplateRenderError, not a raw throw", () => {
-    const version: TemplateVersion = {
-      id: "v-bad",
-      subject: "A plain subject",
-      compiledHtml: "<p>{{#if}}</p>",
-    };
+    const version: TemplateVersion = { id: "v-bad", subject: "A plain subject", compiledHtml: "<p>{{#if}}</p>" };
 
-    expect(() => renderTestEmail({ version, recipient: TESTER })).toThrow(TemplateRenderError);
+    expect(() => render(version)).toThrow(TemplateRenderError);
   });
 
   it("refuses a subject that renders to nothing", () => {
@@ -111,6 +124,6 @@ describe("renderTestEmail error contract", () => {
     });
     const version: TemplateVersion = { id: "v-empty", subject: compiled.subject, compiledHtml: compiled.compiledHtml };
 
-    expect(() => renderTestEmail({ version, recipient: TESTER })).toThrow(/subject renders to an empty string/);
+    expect(() => render(version)).toThrow(/subject renders to an empty string/);
   });
 });

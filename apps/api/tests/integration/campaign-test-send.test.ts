@@ -181,7 +181,9 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.usedSampleRecipient).toBe(false);
-    expect(sent[0]!.subject).toBe("[TEST] Hi  &");
+    // One space, not two: the renderer collapses whitespace in subjects, so the
+    // gap left by the two empty variables closes up.
+    expect(sent[0]!.subject).toBe("[TEST] Hi &");
   });
 
   it("refuses a campaign that is not DRAFT, without sending", async () => {
