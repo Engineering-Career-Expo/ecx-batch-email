@@ -39,7 +39,11 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
   beforeAll(() =>
     f.setup({
       v1: {
-        subject: "Hi {{first_name}} & {{recipient_name}}",
+        // {{first_name}} and {{full_name}} are derived by services/templates
+        // from campaign_recipients.recipient_name. The merge_data column of the
+        // same name does NOT win: system variables are applied last, exactly as
+        // in a real send, so a test send cannot flatter a template.
+        subject: "Hi {{first_name}} & {{full_name}}",
         html: '<p>Hi {{first_name}}</p><p>{{note}}</p><a href="{{unsubscribe_url}}">Unsubscribe</a>',
       },
     })
@@ -73,10 +77,12 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     const email = sent[0]!;
     expect(email.to).toBe(principals.admin.email);
     expect(email.from).toBe('"ECX 7.0 Team" <noreply@ecx.com.ng>');
-    expect(email.subject).toBe("[TEST] Hi First1 & Recipient 1");
+    // "Recipient 1" splits into first "Recipient", last "1"; merge_data's
+    // first_name ("First1") is overridden, as it is for real recipients.
+    expect(email.subject).toBe("[TEST] Hi Recipient & Recipient 1");
     expect(email.html).toContain("&lt;script&gt;x&lt;/script&gt;");
     expect(email.html).not.toContain("evil.example");
-    expect(email.text).toContain("Hi First1");
+    expect(email.text).toContain("Hi Recipient");
     expect(email.idempotencyKey).toBe(
       testSendIdempotencyKey({ campaignId: campaign.id, templateVersionId: ids.v1, userId: principals.admin.id, requestId: "req-123" })
     );
@@ -163,7 +169,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     await f.sql`update campaign_recipients set status = 'SUPPRESSED' where campaign_id = ${campaign.id} and position = 1`;
 
     expect((await testSend(app, campaign.id)).status).toBe(200);
-    expect(sent[0]!.subject).toBe("[TEST] Hi First2 & Recipient 2");
+    expect(sent[0]!.subject).toBe("[TEST] Hi Recipient & Recipient 2");
   });
 
   it("still sends when there are no recipients yet, rendering missing variables empty", async () => {
@@ -230,7 +236,9 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     const res = await testSend(app, campaign.id);
 
     expect(res.status).toBe(422);
-    expect(res.body.error.details).toEqual({ reason: "TEMPLATE_RENDER_FAILED", part: "html" });
+    // No `part`: renderChunk renders subject and body behind one call, so which
+    // half failed is not recoverable. Nothing consumes that field.
+    expect(res.body.error.details).toEqual({ reason: "TEMPLATE_RENDER_FAILED" });
     expect(sender.send).not.toHaveBeenCalled();
   });
 

@@ -7,7 +7,7 @@ import { campaignRecipients, campaigns, templateVersions } from "../../db/schema
 import { ConflictError, NotFoundError, PublicError } from "../../lib/errors.js";
 import { createUnsubscribeToken } from "../../lib/tokens.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
-import { renderPreview } from "../templates/index.js";
+import { renderChunk } from "../templates/index.js";
 import type { TemplateVersion } from "../templates/types.js";
 import { TemplateRenderError, TestEmailProviderError, type ControlDeps, type RenderedEmail } from "./ports.js";
 
@@ -80,38 +80,68 @@ const errorMessage = (err: unknown) => (err instanceof Error ? err.message : Str
 
 export interface TestRenderInput {
   version: TemplateVersion;
-  /** Who the rendered copy addresses: the sample recipient, or the tester. */
+  campaignId: string;
+  /** RFC 5322 sender, the same one the provider call uses. */
+  from: string;
+  /** The tester's own signed unsubscribe URL; see sendTestEmail. */
+  unsubscribeUrl: string;
+  /** The sampled recipient, or blanks when the campaign has none yet. */
   recipient: { email: string; fullName?: string | null };
-  /** The sample recipient's spreadsheet columns. */
+  /** The sampled recipient's spreadsheet columns. */
   sampleData?: Record<string, unknown>;
 }
 
+/** No campaign_recipients row is involved; this id only feeds the tag. */
+const TEST_RECIPIENT_ID = "test-send";
+
 /**
- * Renders the test email through services/templates (Contract 2) — the same
- * renderChunk path the real send uses, so the catalog helpers ({{default}},
- * {{formatDate}}, ...) are registered and anything that renders here renders
- * in production. It replaced a stand-in Handlebars renderer that had none.
+ * Renders the test email through services/templates (Contract 2), using
+ * renderChunk — the exact path the real send takes. The catalog helpers
+ * ({{default}}, {{formatDate}}, ...) are registered there, so anything that
+ * renders here renders for recipients too; the stand-in renderer this replaced
+ * had no helpers at all, and every catalog template threw "Missing helper".
  *
- * renderPreview leaves the IN-BODY unsubscribe link inert ("#"); the real
- * signed URL still travels in the List-Unsubscribe header sendTestEmail sets.
+ * Not renderPreview, which backs the dashboard's preview frame: that one
+ * hardcodes an inert "#" unsubscribe link. A test email carries a REAL signed
+ * link, harmless because it is bound to the tester's user id, which matches no
+ * campaign_recipients row (PRD v2 s9.5 wants unsubscribe verifiable).
+ *
+ * Variable names come from the templates module, not from this service:
+ * {{first_name}}, {{last_name}} and {{full_name}} are derived from the
+ * recipient's name, and system variables are applied last, so a spreadsheet
+ * column cannot override the unsubscribe link, the email or the branding.
  *
  * Exported so the mapping and the error contract are testable without a
  * database: a render failure must reach the route as TemplateRenderError (422),
  * never as an unhandled Handlebars throw (500).
  */
-export function renderTestEmail({ version, recipient, sampleData }: TestRenderInput): RenderedEmail {
+export function renderTestEmail({
+  version,
+  campaignId,
+  from,
+  unsubscribeUrl,
+  recipient,
+  sampleData,
+}: TestRenderInput): RenderedEmail {
   let rendered: RenderedEmail;
   try {
-    rendered = renderPreview({
-      templateVersion: version,
-      // "" rather than null: renderPreview substitutes a placeholder person
-      // ("Ada Lovelace") for a missing name, which has no business turning up
-      // in a test email. Empty makes {{default first_name "..."}} fall back the
-      // way it will for a spreadsheet row with no name in it.
-      recipient: { email: recipient.email, fullName: recipient.fullName ?? "" },
-      sampleData,
-    });
+    const [item] = renderChunk(
+      version,
+      [
+        {
+          id: TEST_RECIPIENT_ID,
+          email: recipient.email,
+          fullName: recipient.fullName ?? null,
+          mergeData: sampleData,
+        },
+      ],
+      { campaignId, from, unsubscribeUrl: () => unsubscribeUrl }
+    );
+    rendered = { subject: item!.subject, html: item!.html, text: item!.text };
   } catch (err) {
+    // A malformed stored template arrives as a Handlebars throw. The route owes
+    // the caller a 422 on a content problem, not a 500. Which half failed is
+    // not recoverable from here, so `part` is left unset.
     throw new TemplateRenderError(`The template could not be rendered: ${errorMessage(err)}`, undefined, {
       cause: err,
     });
@@ -175,6 +205,8 @@ export async function sendTestEmail(
   // never matches a campaign_recipients row.
   const unsubscribe = unsubscribeUrl(createUnsubscribeToken({ campaignId, recipientId: user.id }));
 
+  const from = formatSender(deps.settings.senderName, deps.settings.senderEmail);
+
   let rendered;
   try {
     rendered = renderTestEmail({
@@ -183,11 +215,12 @@ export async function sendTestEmail(
         subject: campaign.subject,
         compiledHtml: campaign.compiledHtml,
       },
-      // No recipients uploaded yet: address the copy to the tester rather than
-      // to the renderer's placeholder person.
-      recipient: sample
-        ? { email: sample.email, fullName: sample.recipientName }
-        : { email: user.email, fullName: user.fullName },
+      campaignId,
+      from,
+      unsubscribeUrl: unsubscribe,
+      // No recipients uploaded yet: every recipient-derived variable renders
+      // empty, which is the honest preview of "there is no data to show".
+      recipient: sample ? { email: sample.email, fullName: sample.recipientName } : { email: "", fullName: null },
       sampleData: asRecord(sample?.mergeData),
     });
   } catch (err) {
@@ -206,7 +239,7 @@ export async function sendTestEmail(
   let messageId: string;
   try {
     ({ messageId } = await deps.testSender.send({
-      from: formatSender(deps.settings.senderName, deps.settings.senderEmail),
+      from,
       to: user.email,
       subject: `${TEST_SUBJECT_PREFIX}${rendered.subject}`,
       html: rendered.html,

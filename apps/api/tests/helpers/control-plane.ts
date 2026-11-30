@@ -100,8 +100,12 @@ export function createControlPlaneFixtures(label: string) {
       `;
     }
 
-    const v1 = templates.v1 ?? { subject: "Hi {{recipient_name}}", html: "<p>Hi {{recipient_name}}</p>" };
-    const v2 = templates.v2 ?? { subject: "Hello {{recipient_name}}", html: "<p>Hello {{recipient_name}}</p>" };
+    // {{full_name}}, not {{recipient_name}}: since #8 the send path is
+    // services/templates, which derives {{first_name}}/{{last_name}}/
+    // {{full_name}} from campaign_recipients.recipient_name and supplies no
+    // recipient_name variable at all.
+    const v1 = templates.v1 ?? { subject: "Hi {{full_name}}", html: "<p>Hi {{full_name}}</p>" };
+    const v2 = templates.v2 ?? { subject: "Hello {{full_name}}", html: "<p>Hello {{full_name}}</p>" };
 
     await sql`
       insert into tracks (id, name, slug, brand_primary_color) values
