@@ -37,6 +37,17 @@ export class UploadSizeExceededError extends Error {
   }
 }
 
+export class UnsupportedUploadFormatError extends Error {
+  readonly code = 'UNSUPPORTED_UPLOAD_FORMAT';
+  readonly filename: string;
+
+  constructor(filename: string) {
+    super(`Unsupported upload file format for "${filename}". Expected .csv or .xlsx`);
+    this.name = 'UnsupportedUploadFormatError';
+    this.filename = filename;
+  }
+}
+
 function normalizeHeaderKey(key: string): string {
   return key.trim().toLowerCase().replace(/[\s-]+/g, '_');
 }
@@ -297,4 +308,19 @@ export async function parseXlsxStream(
       }
     })();
   });
+}
+
+export async function parseRecipientUploadStream(
+  filename: string,
+  source: NodeJS.ReadableStream | Buffer,
+  maxBytes: number = MAX_UPLOAD_BYTES,
+): Promise<StreamingParseResult> {
+  const lower = filename.trim().toLowerCase();
+  if (lower.endsWith('.csv')) {
+    return parseCsvStream(source, maxBytes);
+  }
+  if (lower.endsWith('.xlsx')) {
+    return parseXlsxStream(source, maxBytes);
+  }
+  throw new UnsupportedUploadFormatError(filename);
 }
