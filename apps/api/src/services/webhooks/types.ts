@@ -1,17 +1,13 @@
-import type { db } from "../../db/index.js";
-import type { recipientStatusEnum } from "../../db/schema.js";
-
 /**
  * Database types the webhook receiver depends on.
  *
- * Defined here so the receiver builds on `development` without the campaign
- * control plane. services/campaigns/ports.ts and queries.ts declare the same
- * types; once that work merges, re-export from there and delete this file.
+ * These were declared here so the receiver could build on `development` before
+ * the campaign control plane landed. It has landed, so ports.ts and queries.ts
+ * own them now and this file is a re-export: one declaration of Transaction,
+ * one of RecipientStatus, no chance of the two drifting apart.
+ *
+ * `export type` only, so nothing from the control plane's runtime — adapters,
+ * clocks, error classes — is pulled into the webhook path.
  */
-
-export type Database = typeof db;
-
-/** The handle inside db.transaction(). Same query API as Database. */
-export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
-
-export type RecipientStatus = (typeof recipientStatusEnum.enumValues)[number];
+export type { Database, Transaction } from "../campaigns/ports.js";
+export type { RecipientStatus } from "../campaigns/queries.js";
