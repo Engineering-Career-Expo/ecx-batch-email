@@ -150,3 +150,24 @@ export const dispatchRateLimiter = createRateLimiter({
   ...DISPATCH_POLICY,
   keyBy: (req) => req.user?.id ?? clientIp(req),
 });
+
+/**
+ * Test-send throttling. Each call sends one real email to the caller's own
+ * inbox, so a stuck button or script would otherwise spend provider quota and
+ * flood that inbox. Generous for a human iterating on a template.
+ *
+ * failOpen for the same reason as dispatch: losing the limiter during a Redis
+ * outage costs at most a few extra test emails, while failing closed would
+ * block the pre-flight step that dispatch requires.
+ */
+export const TEST_SEND_POLICY = {
+  name: "test-send",
+  limit: 10,
+  windowSeconds: 60,
+  failOpen: true,
+} as const;
+
+export const testSendRateLimiter = createRateLimiter({
+  ...TEST_SEND_POLICY,
+  keyBy: (req) => req.user?.id ?? clientIp(req),
+});
