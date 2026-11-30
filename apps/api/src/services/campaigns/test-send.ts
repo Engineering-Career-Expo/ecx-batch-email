@@ -1,14 +1,13 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { Logger } from "pino";
-import { API_V1_PREFIX, ROUTES } from "../../config/constants.js";
 import { env } from "../../config/env.js";
-import { campaignRecipients, campaigns, templateVersions } from "../../db/schema.js";
+import { campaignRecipients, campaigns, templateVersions, tracks } from "../../db/schema.js";
 import { ConflictError, NotFoundError, PublicError } from "../../lib/errors.js";
-import { createUnsubscribeToken } from "../../lib/tokens.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
 import { renderChunk } from "../templates/index.js";
-import type { TemplateVersion } from "../templates/types.js";
+import type { BrandContext, TemplateVersion } from "../templates/types.js";
+import { createUnsubscribeUrlBuilder } from "../templates/unsubscribe.js";
 import { TemplateRenderError, TestEmailProviderError, type ControlDeps, type RenderedEmail } from "./ports.js";
 
 /**
@@ -69,9 +68,6 @@ export function testSendIdempotencyKey({ campaignId, templateVersionId, userId, 
   return `ecx/${campaignId}/test-${digest}`;
 }
 
-const unsubscribeUrl = (token: string) =>
-  `${env.APP_BASE_URL}${API_V1_PREFIX}${ROUTES.UNSUBSCRIBE}?token=${encodeURIComponent(token)}`;
-
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 }
@@ -85,6 +81,8 @@ export interface TestRenderInput {
   from: string;
   /** The tester's own signed unsubscribe URL; see sendTestEmail. */
   unsubscribeUrl: string;
+  /** The campaign's track branding, so the copy looks like the real thing. */
+  brand?: BrandContext;
   /** The sampled recipient, or blanks when the campaign has none yet. */
   recipient: { email: string; fullName?: string | null };
   /** The sampled recipient's spreadsheet columns. */
@@ -106,6 +104,10 @@ const TEST_RECIPIENT_ID = "test-send";
  * link, harmless because it is bound to the tester's user id, which matches no
  * campaign_recipients row (PRD v2 s9.5 wants unsubscribe verifiable).
  *
+ * The track's branding is passed through, so the copy carries the real colour,
+ * logo and {{track_name}} rather than the ECX defaults a tester would otherwise
+ * have to imagine.
+ *
  * Variable names come from the templates module, not from this service:
  * {{first_name}}, {{last_name}} and {{full_name}} are derived from the
  * recipient's name, and system variables are applied last, so a spreadsheet
@@ -120,6 +122,7 @@ export function renderTestEmail({
   campaignId,
   from,
   unsubscribeUrl,
+  brand,
   recipient,
   sampleData,
 }: TestRenderInput): RenderedEmail {
@@ -135,7 +138,7 @@ export function renderTestEmail({
           mergeData: sampleData,
         },
       ],
-      { campaignId, from, unsubscribeUrl: () => unsubscribeUrl }
+      { campaignId, from, brand, unsubscribeUrl: () => unsubscribeUrl }
     );
     rendered = { subject: item!.subject, html: item!.html, text: item!.text };
   } catch (err) {
@@ -170,9 +173,15 @@ export async function sendTestEmail(
       templateVersionId: campaigns.templateVersionId,
       subject: templateVersions.subject,
       compiledHtml: templateVersions.compiledHtml,
+      // Left join: campaigns.track_id is nullable, and an untracked campaign
+      // renders with the same ECX defaults the real send would use.
+      trackName: tracks.name,
+      brandPrimaryColor: tracks.brandPrimaryColor,
+      logoUrl: tracks.logoUrl,
     })
     .from(campaigns)
     .innerJoin(templateVersions, eq(templateVersions.id, campaigns.templateVersionId))
+    .leftJoin(tracks, eq(tracks.id, campaigns.trackId))
     .where(eq(campaigns.id, campaignId))
     .limit(1);
 
@@ -203,7 +212,9 @@ export async function sendTestEmail(
   // recipient: clicking it in a test email would otherwise suppress that
   // person. It is signed for this campaign with the tester's user id, which
   // never matches a campaign_recipients row.
-  const unsubscribe = unsubscribeUrl(createUnsubscribeToken({ campaignId, recipientId: user.id }));
+  // The same builder the real send uses (services/templates/unsubscribe.ts), so
+  // the two cannot drift: one endpoint, one token shape, one encoding.
+  const unsubscribe = createUnsubscribeUrlBuilder(campaignId, env.APP_BASE_URL)({ id: user.id, email: user.email });
 
   const from = formatSender(deps.settings.senderName, deps.settings.senderEmail);
 
@@ -218,6 +229,11 @@ export async function sendTestEmail(
       campaignId,
       from,
       unsubscribeUrl: unsubscribe,
+      brand: {
+        trackName: campaign.trackName,
+        primaryColor: campaign.brandPrimaryColor,
+        logoUrl: campaign.logoUrl,
+      },
       // No recipients uploaded yet: every recipient-derived variable renders
       // empty, which is the honest preview of "there is no data to show".
       recipient: sample ? { email: sample.email, fullName: sample.recipientName } : { email: "", fullName: null },

@@ -3,7 +3,8 @@ import { TemplateRenderError } from "../../../src/services/campaigns/ports.js";
 import { renderTestEmail } from "../../../src/services/campaigns/test-send.js";
 import { TEMPLATE_CATALOG, getCatalogTemplate } from "../../../src/services/templates/catalog/index.js";
 import { compileTemplate } from "../../../src/services/templates/compiler.js";
-import type { TemplateVersion } from "../../../src/services/templates/types.js";
+import { DEFAULT_BRAND_COLOR } from "../../../src/services/templates/master-layout.js";
+import type { BrandContext, TemplateVersion } from "../../../src/services/templates/types.js";
 
 /**
  * Test-send renders through services/templates (renderChunk), not the stand-in
@@ -25,8 +26,18 @@ const versionOf = (slug: string): TemplateVersion => {
 const render = (
   version: TemplateVersion,
   recipient: { email: string; fullName?: string | null } = TESTER,
-  sampleData?: Record<string, unknown>
-) => renderTestEmail({ version, campaignId: "camp-1", from: FROM, unsubscribeUrl: UNSUBSCRIBE, recipient, sampleData });
+  sampleData?: Record<string, unknown>,
+  brand?: BrandContext
+) =>
+  renderTestEmail({
+    version,
+    campaignId: "camp-1",
+    from: FROM,
+    unsubscribeUrl: UNSUBSCRIBE,
+    brand,
+    recipient,
+    sampleData,
+  });
 
 describe("renderTestEmail on the template catalog", () => {
   it.each(TEMPLATE_CATALOG.map((template) => template.slug))("renders %s with its helpers", (slug) => {
@@ -125,5 +136,43 @@ describe("renderTestEmail error contract", () => {
     const version: TemplateVersion = { id: "v-empty", subject: compiled.subject, compiledHtml: compiled.compiledHtml };
 
     expect(() => render(version)).toThrow(/subject renders to an empty string/);
+  });
+});
+
+/**
+ * A test send exists so the sender sees what recipients will get. Rendering it
+ * without the campaign's track branding showed ECX defaults and an empty
+ * {{track_name}}, so the one thing it is for — "does this look right?" — was
+ * answered with the wrong colours.
+ */
+describe("renderTestEmail branding", () => {
+  const template = getCatalogTemplate("general-announcement")!;
+  const sampleData = template.sampleData;
+  const TRACK: BrandContext = {
+    trackName: "Software",
+    primaryColor: "#0f766e",
+    logoUrl: "https://cdn.test/logo.png",
+  };
+
+  it("carries the track's colour, logo and name into the copy", () => {
+    const rendered = render(versionOf("general-announcement"), TESTER, sampleData, TRACK);
+
+    expect(rendered.html).toContain("#0f766e");
+    expect(rendered.html).toContain("https://cdn.test/logo.png");
+    expect(rendered.text).toContain("Software");
+  });
+
+  // An untracked campaign (campaigns.track_id is nullable) must fall back to
+  // exactly what the real send falls back to, not to something test-only.
+  it("falls back to the ECX defaults for an untracked campaign", () => {
+    const rendered = render(versionOf("general-announcement"), TESTER, sampleData, {
+      trackName: null,
+      primaryColor: null,
+      logoUrl: null,
+    });
+
+    expect(rendered.html).toContain(DEFAULT_BRAND_COLOR);
+    expect(rendered.html).not.toContain("cdn.test");
+    expect(rendered.html).not.toContain("Software");
   });
 });
