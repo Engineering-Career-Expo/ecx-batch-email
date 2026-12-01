@@ -26,7 +26,7 @@ v2.0 replaces that with **Upstash QStash**, an HTTP-based queue. QStash holds th
 | Dead-letter queue | `email-dispatch-dlq` (BullMQ) | **QStash DLQ + failure callback** mirrored into Postgres |
 | Duplicate prevention | BullMQ deterministic `jobId` | **Three layers:** QStash dedup ID, Postgres claim/lease, Resend `Idempotency-Key` |
 | Pause / Resume / Cancel | Pause the BullMQ queue | **Campaign-state gate in Postgres**, checked by every handler; re-publish on resume |
-| Redis | Required | **Removed** |
+| Redis | Required | **Removed** as a queue and worker dependency. A managed, HTTP-based **Upstash Redis** is used only as the shared counter for public API rate limiting (Section 9, item 7); nothing is self-hosted |
 | PostgreSQL | Self-hosted via Compose | **Managed serverless Postgres with connection pooling** |
 | Live telemetry | Implied real-time | **Short-interval polling** (no long-lived connections) |
 
@@ -67,7 +67,7 @@ The **ECX Batch Email Service** is a decoupled, fault-tolerant, high-throughput 
 4. **Provider Limit Adherence:** Honor Resend's account rate limit via QStash flow control, and reduce the number of API calls through batching.
 5. **Automated Hygiene (Suppression):** Unchanged. Hard bounces and complaints are captured by webhook into the suppression table, and suppression is **re-checked at send time**, not only at upload time.
 6. **Clear Operational Visibility:** Real-time campaign statistics (polled), including a new "chunks needing attention" indicator.
-7. **No Servers to Run (new):** No VM, no Redis, no Docker in production. Recovery from any component failure requires no manual database surgery.
+7. **No Servers to Run (new):** No VM, no self-hosted Redis, no Docker in production. Recovery from any component failure requires no manual database surgery.
 
 ### 2.2 Success Metrics
 * **Chairperson Usability:** Under 3 minutes from upload to launch (unchanged).
@@ -183,7 +183,7 @@ sequenceDiagram
 **Step detail**
 
 1. **Dispatch preconditions** (`POST /campaigns/:id/dispatch`): campaign is `DRAFT`, at least one valid recipient, a successful test-send is recorded, and the DNS release gate is satisfied for production sender domains.
-2. **Chunk planning (single DB transaction):** select `PENDING`, non-suppressed recipients in stable order; split into chunks of `CHUNK_SIZE` (default and maximum 100, Resend's batch limit); insert `dispatch_chunks` rows (`PLANNED`) with a unique `(campaign_id, seq)`; set campaign `SENDING`.
+2. **Chunk planning (single DB transaction):** select `PENDING`, non-suppressed recipients in stable order; split into chunks of `CHUNK_SIZE` (default and maximum 100, Resend's batch limit); insert `dispatch_chunks` rows (`PLANNED`) with a unique `(campaign_id, chunk_index)`; set campaign `SENDING`.
 3. **Publish:** use QStash batch publish. Each message:
    * Destination: `{APP_BASE_URL}/internal/jobs/send-chunk`
    * Body: `{ "campaignId": ..., "chunkId": ... }` (IDs only)
@@ -206,7 +206,7 @@ Every step below is idempotent so that duplicate or concurrent QStash deliveries
    * `PAUSED` or `PAUSED_ERROR` → mark chunk `HELD`, return 200 (consumed, no retry storm; Resume re-publishes).
 4. **Short-circuit:** chunk already `SENT` → return 200.
 5. **Claim with a lease:**
-   `UPDATE dispatch_chunks SET status='SENDING', lease_until=now()+interval '120 seconds', attempts=attempts+1 WHERE id=$1 AND (status IN ('QUEUED','RETRY') OR (status='SENDING' AND lease_until < now())) RETURNING *`
+   `UPDATE dispatch_chunks SET status='SENDING', lease_until=now()+interval '120 seconds', attempt_count=attempt_count+1 WHERE id=$1 AND (status IN ('QUEUED','RETRY') OR (status='SENDING' AND lease_until < now())) RETURNING *`
    Zero rows means another invocation holds the chunk: return `503` with `Retry-After`; the retry will find it `SENT` and exit.
 6. **Freeze the send set (first claim only):** select the chunk's `PENDING` recipients that are **not in `suppression_list`** *right now*; persist the resulting recipient IDs as `send_set`. Suppressed recipients become `SUPPRESSED`. Later attempts **reuse the stored `send_set`** so the payload never changes between attempts.
 7. **Render:** for each recipient, Handlebars interpolation over precompiled template HTML, subject line, plaintext fallback, signed `unsubscribe_url`, and `List-Unsubscribe` headers. Tag each email with `campaign_id` and `recipient_id`.
@@ -239,11 +239,11 @@ v1.1 claimed duplicates were "mathematically impossible." No queue delivering ov
 ### 3.5 Pause, Resume, Cancel, and Recovery
 
 * **Pause:** set campaign `PAUSED`. In-flight chunks finish; queued deliveries arrive, see the gate, mark themselves `HELD`, and return 200.
-* **Resume:** set `SENDING`; re-publish all `HELD` chunks with `epoch + 1` in the dedup ID (Resend key unchanged); re-arm the watchdog.
-* **Cancel:** set `CANCELLED`; recipients still `PENDING` become `CANCELLED`; best-effort cancel of queued QStash messages using the stored message IDs. The database gate is authoritative even if cancellation of a queued message fails.
+* **Resume:** set `SENDING` and `campaigns.epoch = epoch + 1`; re-publish all `HELD` chunks (and any `PLANNED` chunk a pause stopped before publishing) with the new epoch in the dedup ID (Resend key unchanged); re-arm the watchdog.
+* **Cancel:** set `CANCELLED` and record `cancelled_by`; recipients still `PENDING` become `CANCELLED`; unstarted chunks (and `SENDING` chunks with an expired lease) become `CANCELLED`; best-effort cancel of queued QStash messages using the stored message IDs. The database gate is authoritative even if cancellation of a queued message fails.
 * **Global kill switch (admin):** pause the `resend-global` flow-control key to hold all delivery across campaigns without discarding messages; resume to continue.
 * **Watchdog repairs:** chunks stuck in `PLANNED` (publish failed) are re-published; chunks in `SENDING` with an expired lease and no live delivery are re-published; chunks ambiguous for more than 24 hours go to `NEEDS_REVIEW`; when every chunk is terminal, the campaign becomes `COMPLETED` or `COMPLETED_WITH_ERRORS`.
-* **Final failure:** after QStash exhausts retries, it calls `/internal/jobs/chunk-failed`. The handler marks the chunk `FAILED`, marks unsent recipients `FAILED` with the last error, and updates counters. A copy also remains in the QStash DLQ for a limited retention window, so **Postgres is the durable failure record**. The dashboard offers "Retry failed chunks".
+* **Final failure:** after QStash exhausts retries, it calls `/internal/jobs/chunk-failed`. The handler marks the chunk `FAILED`, marks unsent recipients `FAILED` with the last error, and updates counters. A copy also remains in the QStash DLQ for a limited retention window, so **Postgres is the durable failure record**. The dashboard offers "Retry failed chunks" (`POST /campaigns/:id/retry-failed`): it republishes `FAILED` chunks under `epoch + 1` with their frozen `send_set` and the same Resend key, only if the chunk's first attempt was less than 23 hours ago (Resend keeps idempotency keys for 24 hours); older chunks are left for operator review.
 
 ### 3.6 Webhook Processing
 Unchanged in purpose, with these refinements for serverless:
@@ -262,9 +262,9 @@ Unchanged in purpose, with these refinements for serverless:
 | :--- | :--- |
 | `campaigns` | Status enum: `DRAFT`, `SENDING`, `PAUSED`, `PAUSED_ERROR`, `COMPLETED`, `COMPLETED_WITH_ERRORS`, `CANCELLED`. Add `chunk_size`, `epoch`, `test_sent_at` |
 | `campaign_recipients` | Status enum adds `SUPPRESSED`, `FAILED`, `CANCELLED`. Index on `(campaign_id, status)` |
-| **`dispatch_chunks` (new)** | `id`, `campaign_id`, `seq`, `recipient_ids` (or id range), `send_set`, `status` (`PLANNED`, `QUEUED`, `SENDING`, `RETRY`, `HELD`, `SENT`, `FAILED`, `CANCELLED`, `NEEDS_REVIEW`), `epoch`, `attempts`, `lease_until`, `qstash_message_id`, `idempotency_key`, `last_error`, timestamps. Unique `(campaign_id, seq)`; index `(campaign_id, status)` |
+| **`dispatch_chunks` (new)** | `id`, `campaign_id`, `chunk_index`, `recipient_ids` (1 to 100, enforced by a check), `send_set`, `status` (`PLANNED`, `QUEUED`, `SENDING`, `RETRY`, `HELD`, `SENT`, `FAILED`, `CANCELLED`, `NEEDS_REVIEW`), `epoch`, `attempt_count`, `lease_until`, `qstash_message_id`, `idempotency_key`, `recipient_count`, `last_error`, `last_provider_status`, `attempt_log`, `first_attempt_at`, `provider_response`, `sent_at`, timestamps. Unique `(campaign_id, chunk_index)`; index `(campaign_id, status)`; partial index on `lease_until` where `status = 'SENDING'` |
 | **`webhook_events` (new)** | `svix_id` (PK), `type`, `received_at` |
-| `suppression_list` | Unchanged; unique on lower-cased email |
+| `suppression_list` | Soft removal: add `created_by`, `removed_at`, `removed_by`. Uniqueness is a partial unique index on lower-cased email `WHERE removed_at IS NULL`, so a removed address can be suppressed again |
 | `templates` | Add `compiled_html` (MJML compiled once at save/publish time) |
 
 Campaign counters are updated atomically in the chunk commit transaction (`sent_count = sent_count + n`) and reconciled by the watchdog with a grouped count.
@@ -347,7 +347,7 @@ graph TD
 **Accountability:** schema, upload streaming, sanitization, dedup, suppression.
 
 1. **Schema (Drizzle):** all changes in Section 4, including `dispatch_chunks`, `webhook_events`, indexes, and pooled-connection-safe configuration (HTTP or pooled driver; no per-request long-lived connections).
-2. **Streaming parser:** `.csv`, `.xlsx`, `.xls` via streaming readers; 4 MB upload cap; memory-safe on serverless.
+2. **Streaming parser:** `.csv` and `.xlsx` via streaming readers; 4 MB upload cap; memory-safe on serverless. Legacy `.xls` is out of scope for MVP (the only maintained npm option, `xlsx@0.18.5`, has known vulnerabilities and we parse untrusted uploads); add it later if users need it, with a patched parser.
 3. **Sanitization and validation:** lowercase/trim, strict address validation. **Validation must be strict enough to prevent Resend's atomic batch failure** (a malformed address would otherwise fail 100 emails).
 4. **Dedup and suppression:** intra-file dedup at upload; suppression check at upload **and** at send time (Section 3.3, step 6).
 5. **Ingestion audit response object** for the shadcn/ui dialog (unchanged).
@@ -390,6 +390,7 @@ Deliver Section 5: polling telemetry, new badges and "Needs attention" card, dis
 | `apps/api` | Serverless functions | Public and internal routes in one deployable |
 | PostgreSQL | Managed, pooled (serverless Postgres) | Use the provider's pooler or HTTP driver |
 | Queue | Upstash QStash | |
+| Rate-limit store | Upstash Redis (managed, HTTP) | Shared counters for login and dispatch throttling. Required in production; an in-memory fallback exists for local development only |
 | ESP | Resend | Plan quotas apply (Section 10) |
 | DNS | GO54 | SPF, DKIM, DMARC gate unchanged |
 
@@ -401,9 +402,13 @@ Deliver Section 5: polling telemetry, new badges and "Needs attention" card, dis
 | `QSTASH_TOKEN` | Publish and management API |
 | `QSTASH_CURRENT_SIGNING_KEY`, `QSTASH_NEXT_SIGNING_KEY` | Verify signed deliveries (supports key rotation) |
 | `QSTASH_URL` | Override for the local dev server |
-| `APP_BASE_URL` | Public HTTPS base URL QStash calls back to |
-| `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET` | Sending (scoped to sending only) and Svix verification |
-| `DATABASE_URL` | Pooled connection string |
+| `APP_BASE_URL` | Public HTTPS base URL QStash calls back to. Required in production, must be `https://` and not localhost, no trailing slash. The publisher and the signature verifier must both build URLs from this value. Replaces `INTERNAL_API_BASE_URL` |
+| `WEB_ORIGINS` | Comma-separated browser origins allowed by CORS (default `http://localhost:5173`) |
+| `RESEND_API_KEY`, `RESEND_WEBHOOK_SECRET` | Sending (scoped to sending only) and Svix verification. The webhook secret is base64, optionally prefixed `whsec_` |
+| `DATABASE_URL` | Pooled connection string. Use the pooler host and the privileged application role; never expose it to the browser |
+| `JWT_SECRET`, `JWT_TTL` (`8h`) | Signs dashboard bearer tokens (`JWT_SECRET` minimum 32 characters). Per-user revocation is `users.token_version` |
+| `UNSUBSCRIBE_TOKEN_SECRET` | Signs one-click unsubscribe links (minimum 32 characters). These tokens never expire; rotating this secret is the only way to invalidate links already mailed |
+| `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Shared store for API rate limiting. Required in production; optional locally (in-memory fallback) |
 | `CHUNK_SIZE` (100), `FLOW_KEY` (`resend-global`), `FLOW_RATE` (2), `FLOW_PERIOD` (`1s`), `FLOW_PARALLELISM` (3) | Throughput controls |
 | `QSTASH_RETRIES`, `QSTASH_RETRY_DELAY`, `QSTASH_TIMEOUT` | Retry policy |
 
@@ -476,8 +481,11 @@ Two days, owned by Divine, with a written go/no-go. Items to confirm:
 2. **Internal route protection:** `/internal/jobs/*` is internet-reachable by design. Access control is **signature verification only** (current and next signing keys, raw body, URL match). Unsigned or invalid requests are rejected and logged. Signing keys are rotated on a schedule.
 3. **Data minimization:** queue messages carry IDs only; recipient data and rendered content never transit QStash. QStash console logs and DLQ entries therefore contain no personal data.
 4. **DNS Authentication Release Gate:** unchanged. SPF, DKIM, and DMARC on GO54 before production broadcasts.
-5. **Data Privacy & Authorization:** bearer authentication on all `/api/v1` routes except the webhook receiver (Svix-signed) and the public unsubscribe endpoint (signed token). Unsubscribe is instant and frictionless.
+5. **Data Privacy & Authorization:** bearer authentication on all `/api/v1` routes except the webhook receiver (Svix-signed) and the public unsubscribe endpoint (signed token). Unsubscribe is instant and frictionless. Bearer tokens are signed JWTs carrying only the user ID and `token_version`; the role and track scope are read from the `users` row on every request, so a role change, deactivation or `token_version` increment takes effect immediately. Authorization rules live in one permissions matrix: only ADMIN may remove suppression rows or use admin controls, CHAIRPERSON acts across tracks, and TRACK_LEAD only on assigned tracks. Track-scoped routes must supply a track resolver, or the route fails at startup.
 6. **Audit trail:** QStash logs have short retention, so Postgres holds the durable per-chunk and per-recipient history.
+7. **Rate limiting:** the login endpoint is limited per email and IP (10 per 10 minutes) and per email alone (30 per hour); dispatch is limited per user (5 per minute). Counters live in Upstash Redis so that limits hold across serverless instances. Login limiters **fail closed** if the store is unreachable (brute-force protection is not silently dropped); the dispatch limiter **fails open**, because the real guard against a double dispatch is the `DRAFT` state precondition and a Redis outage must not block a broadcast. Follow-up: count the per-email login bucket only on failed attempts.
+8. **Database access:** row-level security is enabled on every table with no policies, so the provider's Data API (anon and authenticated keys) returns nothing. Only the API's privileged connection reads and writes. Prefer removing `public` from the provider's exposed schemas, because the dashboard never uses the Data API. Enable RLS in a migration so every environment matches.
+9. **Suppression soft removal:** suppression rows are never hard-deleted. Webhook inserts use `ON CONFLICT (email) WHERE removed_at IS NULL DO NOTHING`, and every upload-time and send-time check filters `removed_at IS NULL`.
 
 ---
 
@@ -510,6 +518,7 @@ Pricing and limits below were reviewed on upstash.com on November 12, 2026. They
 | Debugging across several dashboards | Slower incident response | Correlation IDs (`campaign_id`, `chunk_id`) in every log line; per-chunk history in Postgres; runbook |
 | Team ramp-up | Divine's workstream is rewritten; others touch the internal routes | Spike with a go/no-go; keep the provider and transport adapters behind interfaces |
 | Local dev and preview friction | Slower iteration | QStash local dev server; mock Resend mode; documented preview-protection bypass |
+| Rate-limit store (Upstash Redis) outage | Login returns an error; dispatch limiting is skipped | Login fails closed by design and recovers when the store returns; dispatch fails open and is still guarded by the `DRAFT` precondition |
 
 ### 10.3 Alternatives considered
 

@@ -8,6 +8,41 @@
       "when": 1794915470106,
       "tag": "0000_lush_hawkeye",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795269707637,
+      "tag": "0001_modern_toad_men",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1795269812371,
+      "tag": "0002_orange_cargill",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795423920441,
+      "tag": "0003_daffy_loners",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795712561031,
+      "tag": "0004_sad_bromley",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1795990219837,
+      "tag": "0005_rare_morph",
+      "breakpoints": true
     }
   ]
 }

@@ -153,29 +153,23 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 | `from_email` | `text` | `NOT NULL`, `CHECK (from_email = lower(from_email))` | Sender address. Domain is verified against `ALLOWED_SENDER_DOMAINS` release gate. |
 | `reply_to_email` | `text` | `NULL` | Routes replies to a designated coordinator. |
 | `chunk_size` | `integer` | `NOT NULL DEFAULT 100`, `CHECK (chunk_size BETWEEN 1 AND 100)` | Resend's batch endpoint maximum is 100. |
-| `epoch` | `integer` | `NOT NULL DEFAULT 0` | Incremented on Resume; part of QStash dedup ID (`chunk_{id}_e{epoch}`) so retries are not dropped. |
+| `epoch` | `integer` | `NOT NULL DEFAULT 0` | The campaign's current epoch. Incremented on every Resume and every Retry-failed; the chunks republished by that action are set to the new value. Part of the QStash dedup IDs (`chunk_{id}_e{epoch}` and `watchdog_{campaignId}_e{epoch}`) so republished messages are not dropped. |
 | `test_sent_at` | `timestamptz` | `NULL` | Pre-flight requirement: a successful test send must exist before dispatch. |
 | `test_sent_by` | `uuid` | `FK users.id`, `NULL` | Accountability for test-send execution. |
 | `test_template_version_id`| `uuid` | `FK template_versions.id`, `NULL` | Version tested; must equal `template_version_id` to prevent dispatch of untested edits. |
 | `total_recipients` | `integer` | `NOT NULL DEFAULT 0` | Denominator for progress bars and UI dispatch metrics. |
 | `total_chunks` | `integer` | `NOT NULL DEFAULT 0` | Total units of work; enables ETA calculation and watchdog completion checks. |
 | `sent_count` | `integer` | `NOT NULL DEFAULT 0` | Atomically incremented in the chunk commit transaction (`sent_count = sent_count + n`). |
-| `delivered_count` | `integer` | `NOT NULL DEFAULT 0` | Metric card counter updated via verified webhooks. |
-| `bounced_count` | `integer` | `NOT NULL DEFAULT 0` | Monitored to maintain the < 2% bounce rate target. |
-| `complained_count` | `integer` | `NOT NULL DEFAULT 0` | Spam complaint monitoring. |
+| `delivered_count` | `integer` | `NOT NULL DEFAULT 0` | Metric card counter. **Not stored:** derived at read time, see note below. |
+| `bounced_count` | `integer` | `NOT NULL DEFAULT 0` | Monitored to maintain the < 2% bounce rate target. **Not stored:** derived. |
+| `complained_count` | `integer` | `NOT NULL DEFAULT 0` | Spam complaint monitoring. **Not stored:** derived. |
 | `suppressed_count` | `integer` | `NOT NULL DEFAULT 0` | Recipients skipped at send time; feeds the suppression metric card. |
 | `failed_count` | `integer` | `NOT NULL DEFAULT 0` | Feeds the "Needs attention" card. |
-| `cancelled_count` | `integer` | `NOT NULL DEFAULT 0` | Accounts for every recipient after Cancel so counters add up. |
-| `pause_reason` | `text` | `NULL` | Distinguishes user Pause from `PAUSED_ERROR` (e.g., 'Resend 401') so the UI instructs what to fix. |
 | `last_error` | `text` | `NULL` | Latest systemic failure message shown on the campaign monitor. |
-| `watchdog_message_id`| `text` | `NULL` | QStash message ID of the active self-rescheduling watchdog. |
 | `dispatched_by` | `uuid` | `FK users.id`, `NULL` | User who clicked Launch. |
 | `dispatched_at` | `timestamptz` | `NULL` | Mass dispatch start time; used for throughput measurement. |
 | `paused_by` | `uuid` | `FK users.id`, `NULL` | User who clicked Pause (`NULL` indicates automated system pause). |
-| `paused_at` | `timestamptz` | `NULL` | Drives the 'Finishing in-flight batch...' UI status. |
 | `cancelled_by` | `uuid` | `FK users.id`, `NULL` | User who cancelled the campaign. |
-| `cancelled_at` | `timestamptz` | `NULL` | Cancellation timestamp. |
-| `completed_at` | `timestamptz` | `NULL` | Timestamp when all chunks reached terminal states. |
 | `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Record creation timestamp. |
 | `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Last update timestamp. |
 
@@ -183,6 +177,19 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 - Partial index on `(status) WHERE status IN ('SENDING', 'PAUSED', 'PAUSED_ERROR')` for fast watchdog scans.
 - Index on `(created_by, created_at DESC)` for user dashboard views.
 - Watchdog reconciles counters against `grouped COUNT(*)` over `campaign_recipients`.
+- **Delivery counters are derived, not stored.** `delivered_count`, `bounced_count` and `complained_count` are computed for telemetry with a grouped `COUNT(*)` over the `campaign_recipients (campaign_id, status)` index. Webhook-maintained columns would lock the campaign row after a recipient row, the opposite order to Cancel (campaign row, then recipients), and deadlock under load (DISPATCH_FLOW s8).
+
+**Deferred columns (documented, not yet in `schema.ts`):** nothing in the API writes these today, so they are left out of the schema for now. Add them in a schema-only PR (via Mary) when the feature that needs them is built.
+
+| Field | Type | Constraints | Why it is necessary | Needed when |
+| :--- | :--- | :--- | :--- | :--- |
+| `cancelled_count` | `integer` | `NOT NULL DEFAULT 0` | Accounts for every recipient after Cancel so counters add up. | a campaign counter for cancelled recipients is wanted (today they can be counted from `campaign_recipients`) |
+| `pause_reason` | `text` | `NULL` | Distinguishes user Pause from `PAUSED_ERROR` (e.g., 'Resend 401') so the UI instructs what to fix. | the send-chunk handler pauses a campaign on a systemic error (`PAUSED_ERROR`) |
+| `watchdog_message_id`| `text` | `NULL` | QStash message ID of the active self-rescheduling watchdog. | the watchdog should track or cancel its own pending message (today it dedups on `watchdog_{campaignId}_e{epoch}`) |
+| `paused_at` | `timestamptz` | `NULL` | Drives the 'Finishing in-flight batch...' UI status. | the dashboard needs a pause timestamp (today in-flight chunks are counted from `lease_until`) |
+| `cancelled_at` | `timestamptz` | `NULL` | Cancellation timestamp. | the dashboard needs a cancellation timestamp (today `updated_at` is the closest value) |
+| `completed_at` | `timestamptz` | `NULL` | Timestamp when all chunks reached terminal states. | the watchdog marks a campaign `COMPLETED` or `COMPLETED_WITH_ERRORS` |
+
 
 ---
 
@@ -196,7 +203,7 @@ One row per spreadsheet ingested into a campaign. Raw file bytes are streamed in
 | `campaign_id` | `uuid` | `FK campaigns.id ON DELETE CASCADE`, `NOT NULL` | Owning campaign. |
 | `uploaded_by` | `uuid` | `FK users.id`, `NOT NULL` | Accountability for recipient source data. |
 | `original_filename`| `text` | `NOT NULL` | Traces back to source file in the audit modal. |
-| `file_type` | `text` | `NOT NULL`, `CHECK (file_type IN ('csv', 'xlsx', 'xls'))` | Restricts upload to supported formats. |
+| `file_type` | `text` | `NOT NULL`, `CHECK (file_type IN ('csv', 'xlsx'))` | Restricts upload to supported formats. |
 | `file_size_bytes` | `integer` | `NOT NULL`, `CHECK (file_size_bytes <= 4194304)` | Enforces the 4 MB upload limit at data level. |
 | `file_sha256` | `text` | `NOT NULL` | Detects accidental duplicate spreadsheet uploads into the same campaign. |
 | `status` | `upload_status` | `NOT NULL` | Drives UI upload progress and failure feedback. |
@@ -258,12 +265,12 @@ The unit of work: **1 QStash message = 1 chunk of up to 100 recipients = 1 Resen
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `PRIMARY KEY` | Carried in QStash message body (payload hygiene: IDs only). |
 | `campaign_id` | `uuid` | `FK campaigns.id ON DELETE CASCADE`, `NOT NULL` | Parent campaign and state gate lookup. |
-| `seq` | `integer` | `NOT NULL` | Sequential chunk index within the campaign; drives ETA and progress calculation. |
+| `chunk_index` | `integer` | `NOT NULL` | Sequential chunk index within the campaign; drives ETA and progress calculation. |
 | `recipient_ids` | `uuid[]` | `NOT NULL`, `CHECK (cardinality(recipient_ids) BETWEEN 1 AND 100)` | Planned recipients for this chunk. |
 | `send_set` | `uuid[]` | `NULL` | Recipients frozen at first claim after send-time suppression check. Reused on retries to prevent payload drift. |
 | `status` | `chunk_status` | `NOT NULL DEFAULT 'PLANNED'` | Claim state machine. `SENT` is terminal; duplicates short-circuit immediately. |
 | `epoch` | `integer` | `NOT NULL DEFAULT 0` | Increment on Resume; embedded in QStash dedup ID (`chunk_{id}_e{epoch}`). |
-| `attempts` | `integer` | `NOT NULL DEFAULT 0` | Claim counter; enables retry thresholds and DLQ escalation. |
+| `attempt_count` | `integer` | `NOT NULL DEFAULT 0` | Claim counter; enables retry thresholds and DLQ escalation. |
 | `lease_until` | `timestamptz` | `NULL` | Lease expiration (`now() + 120s`). Prevents concurrent handler execution; allows recovery on crash. |
 | `qstash_message_id`| `text` | `NULL` | Stored QStash message ID for cancellations and console tracing. |
 | `idempotency_key` | `text` | `NOT NULL`, `UNIQUE` | `ecx/{campaignId}/chunk-{chunkId}`: Resend idempotency key, stable across all attempts and epochs. |
@@ -278,7 +285,7 @@ The unit of work: **1 QStash message = 1 chunk of up to 100 recipients = 1 Resen
 | `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Last update timestamp. |
 
 **Indexes & Constraints:**
-- `UNIQUE (campaign_id, seq)`: Guarantees that chunk planning is strictly idempotent.
+- `UNIQUE (campaign_id, chunk_index)` (`dispatch_chunks_campaign_chunk_index_unique`): Guarantees that chunk planning is strictly idempotent.
 - Index on `(campaign_id, status)` for watchdog sweeps and dashboard polling.
 - Partial index on `(lease_until) WHERE status = 'SENDING'` for efficient discovery of expired leases.
 - `attempt_log` is trimmed to the last 10 entries during `UPDATE` to maintain row size.
@@ -297,8 +304,8 @@ Global do-not-email list checked at upload and rechecked at send time (PRD s3.3 
 | `bounce_subtype` | `text` | `NULL` | Provider diagnostic details. |
 | `source_campaign_id`| `uuid` | `FK campaigns.id ON DELETE SET NULL`, `NULL` | Campaign that triggered the suppression. |
 | `source_recipient_id`| `uuid` | `NULL` (no FK) | Recipient ID tag; retained even after old campaigns are purged. |
-| `source_svix_id` | `text` | `NULL` | Links to the specific webhook event that created the suppression. |
-| `note` | `text` | `NULL` | Administrator notes on manual additions. |
+| `source_event_id` | `text` | `NULL` | Links to the specific webhook event that created the suppression. |
+| `notes` | `text` | `NULL` | Administrator notes on manual additions. |
 | `created_by` | `uuid` | `FK users.id`, `NULL` | `NULL` for automated webhooks; set for manual admin additions. |
 | `removed_at` | `timestamptz` | `NULL` | Soft removal timestamp instead of hard `DELETE`. Preserves audit evidence. |
 | `removed_by` | `uuid` | `FK users.id`, `NULL` | Admin user who lifted the suppression. |
@@ -324,12 +331,13 @@ Deduplication ledger that makes webhook processing idempotent by `svix_id`, prot
 | `campaign_id` | `uuid` | `NULL` (no FK) | Extracted from Resend email tag; enables mapping if batch response was lost. |
 | `recipient_id` | `uuid` | `NULL` (no FK) | Extracted from Resend email tag; deliberately lacks FK so late webhooks succeed after purge. |
 | `provider_event_at`| `timestamptz`| `NULL` | Provider's event timestamp; allows forward-only rules to ignore stale out-of-order webhooks. |
-| `process_result` | `text` | `NULL`, `CHECK (process_result IN ('APPLIED', 'IGNORED_STALE', 'UNMAPPED', 'ERROR'))` | Audit trail for debugging and testing. |
+| `process_result` | `text` | `NULL`, `CHECK (process_result IN ('APPLIED', 'IGNORED_STALE', 'IGNORED', 'UNMAPPED', 'ERROR'))` | Audit trail for debugging and testing. `IGNORED` marks test sends and event types the service does not act on. |
 | `payload` | `jsonb` | `NULL` | Raw event payload for diagnostic replay. |
 
 **Indexes & Constraints:**
 - Index on `(resend_message_id)`.
 - Index on `(campaign_id, received_at)`.
+- Implemented as `event_id text UNIQUE` (holding the svix-id) with a surrogate `id` PK, and `created_at` for `received_at`: identical `ON CONFLICT DO NOTHING` semantics (CRYPTO_MIDDLEWARE_PLAN s3).
 - Handler write path must execute as a single indexed transaction so the webhook endpoint returns 200 within milliseconds.
 
 ---

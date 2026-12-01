@@ -291,7 +291,7 @@ graph TD
      - Complete definition of the 10 production tables: `users`, `tracks`, `templates`, `template_versions`, `campaigns`, `uploads`, `campaign_recipients`, `dispatch_chunks`, `suppression_list`, `webhook_events`.
      - Complete enumerated types: `user_role`, `campaign_status`, `recipient_status`, `chunk_status`, `template_status`, `upload_status`, `suppression_reason`.
      - Indexes, constraints, and pooled PostgreSQL connection driver configuration.
-  2. **Streaming Parser:** Memory-safe CSV, XLSX, and XLS streaming reader enforcing the 4 MB upload limit.
+  2. **Streaming Parser:** Memory-safe CSV and XLSX streaming reader enforcing the 4 MB upload limit (legacy `.xls` deferred, see PRD v2 Section 11 follow-ups).
   3. **Strict Validation & Sanitization:** Lowercase/trim emails, strict RFC address validation to prevent atomic Resend batch rejection (where 1 malformed email fails 100 recipients).
   4. **Deduplication & Suppression:** Intra-file dedup at upload time, suppression checking at upload time, and **send-time suppression recheck** inside the chunk lease claim.
   5. **Transactional Chunk Planner:** Transactional query splitting planned, valid recipients into chunks of up to 100 rows with sequential ordering.

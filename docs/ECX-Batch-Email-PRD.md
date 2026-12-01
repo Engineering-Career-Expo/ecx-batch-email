@@ -250,8 +250,8 @@ graph TD
    * `campaign_recipients` table: individual emails, names, dynamic JSONB metadata, statuses (`PENDING`, `SENT`, `DELIVERED`, `BOUNCED`), Resend message IDs.
    * `suppression_list` table: emails blacklisted due to hard bounces, complaints, or unsubscribes.
 2. **Streaming File Upload & Parser Engine:**
-   * Build multipart file upload ingestion supporting `.csv`, `.xlsx`, and `.xls`.
-   * Implement streaming parsing using `csv-parser` and `exceljs`/`xlsx` streaming readers so that importing lists with 10,000+ rows consumes minimal memory.
+   * Build multipart file upload ingestion supporting `.csv` and `.xlsx` (legacy `.xls` deferred).
+   * Implement streaming parsing using `csv-parser` and `exceljs` streaming readers so that importing lists with 10,000+ rows consumes minimal memory.
 3. **Data Sanitization & Validation Pipeline:**
    * Email sanitization: lowercase trimming, strict RFC 5322 regex validation.
    * Dynamic column mapping: map arbitrary headers into `metadata` JSONB.
