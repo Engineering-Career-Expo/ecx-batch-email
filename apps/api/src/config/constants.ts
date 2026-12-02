@@ -8,6 +8,17 @@ export const API_VERSION = "v1";
 export const RESEND_LIMITS = {
   MAX_BATCH_SIZE: 100, // Resend batch API limit per request
   RATE_LIMIT_PER_SEC: 10,
+  /**
+   * One POST /emails/batch. Well inside QStash's 60 s HTTP timeout, so the
+   * handler still has time to record RETRY before QStash gives up on it.
+   */
+  BATCH_TIMEOUT_MS: 30_000,
+  /** Resend refuses longer Idempotency-Key values. */
+  MAX_IDEMPOTENCY_KEY_LENGTH: 256,
+  /** Used when a 429 carries no usable Retry-After. */
+  DEFAULT_RETRY_AFTER_SECONDS: 1,
+  /** Cap on a provider-supplied Retry-After, so one odd header cannot park a chunk for an hour. */
+  MAX_RETRY_AFTER_SECONDS: 60,
 } as const;
 
 // QStash Flow Control & Queuing Defaults
