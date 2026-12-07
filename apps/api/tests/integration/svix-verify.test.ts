@@ -1,36 +1,23 @@
 import express, { type Express } from "express";
 import { describe, expect, it } from "vitest";
 import request from "supertest";
-import { Webhook } from "svix";
 import { createApp } from "../../src/api/app.js";
 import { svixVerifyMiddleware } from "../../src/api/middlewares/svix-verify.js";
 import { webhookErrorHandler } from "../../src/api/middlewares/errors/index.js";
 import { requestContext } from "../../src/api/middlewares/request-context.js";
-import { env } from "../../src/config/env.js";
 import { API_V1_PREFIX } from "../../src/config/constants.js";
+import { svixHeaders as signHeaders, type SvixSignOptions } from "../helpers/svix.js";
 
 const WEBHOOKS_PREFIX = `${API_V1_PREFIX}/webhooks`;
 const PROBE_PATH = `${WEBHOOKS_PREFIX}/probe`;
 
-const signer = new Webhook(env.RESEND_WEBHOOK_SECRET);
 const PAYLOAD = JSON.stringify({
   type: "email.delivered",
   data: { email_id: "re_123", to: ["student@example.com"] },
 });
 
-/** Headers exactly as Svix sends them. */
-function svixHeaders(opts?: { id?: string; at?: Date; payload?: string; secret?: string }) {
-  const id = opts?.id ?? "msg_2abc";
-  const at = opts?.at ?? new Date();
-  const payload = opts?.payload ?? PAYLOAD;
-  const wh = opts?.secret ? new Webhook(opts.secret) : signer;
-
-  return {
-    "svix-id": id,
-    "svix-timestamp": Math.floor(at.getTime() / 1000).toString(),
-    "svix-signature": wh.sign(id, at, payload),
-  };
-}
+/** Headers for PAYLOAD unless a different payload is given. */
+const svixHeaders = (opts?: SvixSignOptions & { payload?: string }) => signHeaders(opts?.payload ?? PAYLOAD, opts);
 
 function probeApp(): Express {
   const app = express();

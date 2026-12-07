@@ -1,0 +1,168 @@
+import type { db as defaultDb } from "../../db/index.js";
+
+/**
+ * Ports: what the campaign control services need from modules other
+ * workstreams own (PROJECT_STRUCTURE_AND_OWNERSHIP.md s3-4). The services
+ * depend only on these interfaces; implementations are injected.
+ *
+ *   ChunkPublisher / MessageCanceller / WatchdogScheduler   queue (Divine, Contract 3)
+ *   TestEmailSender                                         email provider (Divine)
+ *
+ * Until those modules exist on `development`, default adapters in ./adapters
+ * satisfy these ports. Adopting the owner's implementation is a wiring change
+ * in one place; no service code changes.
+ *
+ * Templates (Contract 2) is no longer among them: services/templates is on
+ * `development`, so test-send renders through its renderPreview directly and
+ * the renderer port, with its stand-in adapter, is gone.
+ */
+
+export type Database = typeof defaultDb;
+
+/** The handle inside db.transaction(). Same query API as Database. */
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/** Anything queries can run on: the pool, or an open transaction. */
+export type Queryable = Database | Transaction;
+
+// ---------------------------------------------------------------------------
+// Queue
+// ---------------------------------------------------------------------------
+
+export interface PublishableChunk {
+  id: string;
+  /**
+   * Part of the QStash deduplication ID, chunk_{id}_e{epoch}. Republishing at
+   * the same epoch is therefore a no-op at QStash; a bumped epoch is a new
+   * message.
+   */
+  epoch: number;
+}
+
+export interface PublishedChunk {
+  chunkId: string;
+  /**
+   * The QStash message ID. For a deduplicated publish this is the ORIGINAL
+   * message's ID, so it is always the one to store and later cancel.
+   */
+  messageId: string;
+}
+
+export interface ChunkPublisher {
+  /**
+   * Contract 3. Publishes one message per chunk and returns exactly one result
+   * per input chunk.
+   *
+   * Either resolves with every chunk published, or rejects. A rejection says
+   * nothing about which chunks reached QStash, so callers must keep the batch
+   * small and treat every chunk in a rejected call as unpublished; the stable
+   * dedup ID makes publishing them again safe.
+   */
+  publishCampaignChunks(campaignId: string, chunks: readonly PublishableChunk[]): Promise<PublishedChunk[]>;
+}
+
+export interface MessageCanceller {
+  /**
+   * Best effort: deletes still-queued QStash messages. Never rejects; returns
+   * how many were cancelled. The database status gate is what actually stops
+   * delivery, so a failure here is logged, not surfaced.
+   */
+  cancelMessages(messageIds: readonly string[]): Promise<number>;
+}
+
+export interface WatchdogScheduler {
+  /**
+   * Arms the delayed watchdog for a campaign at an epoch. Idempotent per
+   * (campaignId, epoch) via its dedup ID. Resolves with the QStash message ID.
+   */
+  arm(campaignId: string, epoch: number): Promise<string>;
+}
+
+// ---------------------------------------------------------------------------
+// Test send
+// ---------------------------------------------------------------------------
+
+export interface RenderedEmail {
+  subject: string;
+  html: string;
+  text: string;
+}
+
+/** The stored template is malformed. A content problem the user must fix, not a server fault. */
+export class TemplateRenderError extends Error {
+  constructor(
+    message: string,
+    /** Which half failed, where the renderer can tell them apart. */
+    readonly part?: "subject" | "html",
+    options?: { cause?: unknown }
+  ) {
+    super(message, options);
+    this.name = "TemplateRenderError";
+  }
+}
+
+export interface OutgoingTestEmail {
+  from: string;
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+  headers: Readonly<Record<string, string>>;
+  tags: ReadonlyArray<{ name: string; value: string }>;
+  /** Resend Idempotency-Key; one per test-send request. */
+  idempotencyKey: string;
+}
+
+export interface TestEmailSender {
+  /** Resolves with the provider message ID, or rejects with TestEmailProviderError. */
+  send(email: OutgoingTestEmail): Promise<{ messageId: string }>;
+}
+
+/**
+ * The provider refused or could not be reached. `providerStatus` is the
+ * provider's HTTP status, or null for a network failure / timeout.
+ */
+export class TestEmailProviderError extends Error {
+  constructor(
+    message: string,
+    readonly providerStatus: number | null,
+    options?: { cause?: unknown }
+  ) {
+    super(message, options);
+    this.name = "TestEmailProviderError";
+  }
+
+  /** 4xx: the request itself was wrong (bad sender, invalid address...). Retrying will not help. */
+  get isRejection(): boolean {
+    return this.providerStatus !== null && this.providerStatus >= 400 && this.providerStatus < 500 && this.providerStatus !== 429;
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+export interface Clock {
+  now(): Date;
+}
+
+export const systemClock: Clock = { now: () => new Date() };
+
+/** Release gate and sender identity, as dispatch and test-send see them. */
+export interface ControlSettings {
+  /** Lower-cased. Empty means the sender-domain check is off (never in production). */
+  allowedSenderDomains: readonly string[];
+  dnsReleaseGatePassed: boolean;
+  enforceReleaseGate: boolean;
+  senderName: string;
+  senderEmail: string;
+}
+
+/** Everything the control services are given. Tests inject fakes for each. */
+export interface ControlDeps {
+  settings: ControlSettings;
+  db: Database;
+  publisher: ChunkPublisher;
+  canceller: MessageCanceller;
+  watchdog: WatchdogScheduler;
+  testSender: TestEmailSender;
+  clock: Clock;
+}

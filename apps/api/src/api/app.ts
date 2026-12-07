@@ -4,7 +4,8 @@ import { env } from "../config/env.js";
 import { API_V1_PREFIX, INTERNAL_JOBS_PREFIX, ROUTES } from "../config/constants.js";
 import { requestContext } from "./middlewares/request-context.js";
 import { internalJobsRouter } from "./routes/internal/index.js";
-import { webhooksRouter } from "./routes/v1/webhooks.js";
+import { createV1Router, type V1RouterOptions } from "./routes/v1/index.js";
+import { createWebhooksRouter, type WebhooksRouterOptions } from "./routes/v1/webhooks.js";
 import {
   fallbackErrorHandler,
   internalJobErrorHandler,
@@ -23,8 +24,17 @@ const WEBHOOKS_PREFIX = `${API_V1_PREFIX}/webhooks`;
  * The three route classes each own their body parsing AND their error handler,
  * mounted at their own prefix. Express's router decides which applies, so no
  * code inspects req.path to work out how a failure should be reported.
+ *
+ * `v1` overrides the control plane's dependencies (queue, email, auth,
+ * limiter), and `webhooks` the receiver's database, so integration tests can
+ * inject fakes or failures; production passes neither.
  */
-export function createApp(): Express {
+export interface AppOptions {
+  v1?: Partial<V1RouterOptions>;
+  webhooks?: Partial<WebhooksRouterOptions>;
+}
+
+export function createApp(options: AppOptions = {}): Express {
   const app = express();
 
   // Behind a CDN or serverless proxy req.ip is the proxy's address unless this
@@ -59,7 +69,7 @@ export function createApp(): Express {
   // Registered BEFORE the /api/v1 handler so the more specific prefix wins.
   // ---------------------------------------------------------------------
   app.use(WEBHOOKS_PREFIX, express.raw({ type: "*/*", limit: "1mb" }), captureRawBody);
-  app.use(WEBHOOKS_PREFIX, webhooksRouter);
+  app.use(WEBHOOKS_PREFIX, createWebhooksRouter(options.webhooks));
   app.use(WEBHOOKS_PREFIX, webhookErrorHandler);
 
   // ---------------------------------------------------------------------
@@ -74,10 +84,11 @@ export function createApp(): Express {
     res.json({ status: "ok", service: "ecx-batch-email-api", env: env.NODE_ENV, uptime: process.uptime() });
   });
 
-  // TODO(unit 4): app.use(API_V1_PREFIX, v1Router)
-  //   requireAuth mounts PER-ROUTER inside v1Router, never on this prefix:
-  //   PRD v2 s9.5 exempts the Svix webhook receiver and the public unsubscribe
-  //   endpoint from bearer auth, and both live under /api/v1.
+  // requireAuth mounts PER-ROUTER inside the v1 router, never on this prefix:
+  // PRD v2 s9.5 exempts the Svix webhook receiver and the public unsubscribe
+  // endpoint from bearer auth, and both live under /api/v1. The webhooks mount
+  // above matches its more specific prefix first.
+  app.use(API_V1_PREFIX, createV1Router(options.v1));
   app.use(API_V1_PREFIX, publicErrorHandler);
 
   app.use(notFoundHandler);

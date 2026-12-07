@@ -370,25 +370,55 @@ flowchart LR
 
 ## 8. Webhook Ingestion & Delivery Feedback Loop
 
-Resend sends Svix-signed delivery webhooks (`email.delivered`, `email.bounced`, `email.complained`) to `POST /api/v1/webhooks/resend`.
+Resend sends Svix-signed delivery webhooks to `POST /api/v1/webhooks/resend`. Implementation: `api/routes/v1/webhooks.ts`, `services/webhooks/{resend-event,state-machine,event-ledger}.ts`.
 
 ```mermaid
 flowchart TD
-    Webhook[Incoming Resend Webhook] --> Svix[Verify Svix Cryptographic Headers]
-    Svix -->|Invalid| Reject400[Reject HTTP 400]
-    Svix -->|Valid| Ledger[Insert into webhook_events with svix_id PK]
-    Ledger -->|Conflict: Duplicate Event| Ack200[Ignore & Return 200 OK]
-    Ledger -->|Inserted| ParseTags[Extract recipient_id & campaign_id from tags]
-    ParseTags --> ForwardCheck{Forward-Only Status Check}
-    ForwardCheck -->|Event older than current state| IgnoreStale[Ignore stale event]
-    ForwardCheck -->|Valid forward transition| UpdateDB[Update campaign_recipients status]
-    UpdateDB --> AutoSupp{Is Hard Bounce or Complaint?}
-    AutoSupp -->|Yes| InsertSupp[Insert into suppression_list with ON CONFLICT DO NOTHING]
-    AutoSupp -->|No| Finish[Return 200 OK]
+    Webhook[Incoming Resend Webhook] --> Svix[Verify Svix signature on raw body]
+    Svix -->|Invalid| Reject400[400: Svix does not redeliver]
+    Svix -->|Valid| Tx[BEGIN]
+    Tx --> Claim[INSERT webhook_events ON CONFLICT event_id DO NOTHING]
+    Claim -->|Conflict| Dup[COMMIT, 200 DUPLICATE]
+    Claim -->|Inserted| Parse{Envelope valid?}
+    Parse -->|No| Err[Record ERROR]
+    Parse -->|Yes| Map[Map recipient: tag pair, else email_id; lock row]
+    Map --> Fwd{Status in the event's allowed-from set?}
+    Fwd -->|Yes| Update[Update campaign_recipients]
+    Fwd -->|No| Stale[Leave as is]
+    Update --> Supp{Permanent bounce, complaint, or email.suppressed?}
+    Stale --> Supp
+    Supp -->|Yes| InsertSupp[INSERT suppression_list ON CONFLICT email WHERE removed_at IS NULL DO NOTHING]
+    Supp -->|No| Record[Record process_result]
+    InsertSupp --> Record
+    Err --> Commit[COMMIT, 200]
+    Record --> Commit
+    Tx -.->|DB failure anywhere| Rollback[ROLLBACK incl. the claim, 500: Svix redelivers]
 ```
 
-### Forward-Only Ranking Guarantee
-Because webhooks can arrive out of order, status transitions are strictly unidirectional:
-$$\text{PENDING} < \text{SENT} < \text{DELIVERED}$$
-$$\text{BOUNCED} \text{ and } \text{COMPLAINED are terminal and always take precedence.}$$
-A late `email.sent` event arriving after an `email.delivered` event is safely ignored as stale.
+**One transaction.** The ledger claim, the recipient transition, the suppression insert and the recorded outcome commit together. If the ledger row were committed first and processing failed afterwards, the redelivery would be acknowledged as a duplicate and the event (perhaps a hard bounce) lost. Every genuine event gets a 2xx, including ones the service cannot use (recorded as `IGNORED`, `UNMAPPED` or `ERROR`): redelivering identical bytes cannot change the outcome. Only a database failure returns 5xx.
+
+### Event effects
+
+Order, not provider timestamps, decides: an event applies only if the recipient is in one of its source statuses, checked in a single conditional `UPDATE` on a locked row. `provider_event_at` is recorded for audit only; timestamps from different Resend systems can be skewed.
+
+| Resend event | Recipient becomes | Only from | Suppression |
+| :--- | :--- | :--- | :--- |
+| `email.sent` | `SENT` | `PENDING`, `CANCELLED`, `SUPPRESSED` | none |
+| `email.delivered` | `DELIVERED` | the above, `FAILED`, `SENT` | none |
+| `email.bounced` | `BOUNCED` (`bounce_type` = `bounce.type`) | the above, `DELIVERED` | `HARD_BOUNCE` only if `bounce.type = Permanent` |
+| `email.suppressed` | `BOUNCED` (`bounce_type` = `Suppressed`) | as bounced | `HARD_BOUNCE` |
+| `email.complained` | `COMPLAINED` | as bounced | `COMPLAINT` |
+| `email.failed` | `FAILED` (`error_code` = `PROVIDER_FAILED`) | `PENDING`, `SENT` | none |
+| anything else, or tag `test=true` | unchanged (`IGNORED`) | | none |
+
+`BOUNCED` and `COMPLAINED` are terminal. Provider evidence overrides statuses this service set itself (`CANCELLED`, `SUPPRESSED`, `FAILED`), because cancel lets in-flight chunks finish and a `FAILED` chunk may have been accepted; each override is logged at `warn`.
+
+**Suppression follows the event, not the transition.** A complaint arriving after a bounce is stale as a transition but is still honoured.
+
+**Mapping.** The `campaign_id` + `recipient_id` tag pair is authoritative when both are valid UUIDs, with no fallback, so a tag naming another campaign's recipient cannot touch it. Otherwise `data.email_id` is matched against `campaign_recipients.resend_message_id`. Tag values are validated before any query. An unmapped hard bounce or complaint suppresses the address from the payload only when it names exactly one: for a multi-recipient message Resend does not say which address bounced.
+
+### Contract with the send-chunk commit
+
+1. Every batch email carries the tags `campaign_id` and `recipient_id`.
+2. The commit must be forward-only: `SET status = 'SENT' ... WHERE id = ANY(send_set) AND status IN ('PENDING', 'CANCELLED')`, and `resend_message_id = COALESCE(resend_message_id, $id)`. A `delivered` webhook can arrive before the commit transaction runs; an unconditional update would move that recipient back from `DELIVERED` to `SENT`.
+3. The receiver never writes `campaigns`. `delivered`, `bounced` and `complained` counts are derived with a grouped `COUNT` over `campaign_recipients (campaign_id, status)`. Incrementing counters per event would lock the campaign row in the opposite order to Cancel (campaign row, then recipients) and deadlock under load.

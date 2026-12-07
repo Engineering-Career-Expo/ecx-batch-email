@@ -12,13 +12,17 @@ See the formal requirements in [ECX-Batch-Email-PRD.md](./ECX-Batch-Email-PRD.md
 
 * **Project Lead & Distributed Systems:** Divine Valentine Owai (`@divine`)
   * Queue architecture (BullMQ), rate throttling, retry backoff, dead-letter queue (DLQ), and Resend transport adapter.
+  * From 2 December 2026, also Dynamic Email Templating (taken over from Eyitayo Obembe).
 * **Backend Data & Ingestion Lead:** Mary Adelaja (`@mary`)
   * PostgreSQL schemas (Drizzle ORM), streaming CSV/XLSX parser, email deduplication, and suppression list filtering.
 * **Tooling & API Specialist:** Ismail Olaiwon (`@ismail`)
   * REST API lifecycle (`/api/v1/campaigns`, `/api/v1/dispatch`, `/api/v1/suppression`), test send endpoints, and Resend webhook receiver with Svix cryptographic signature verification.
-* **Dynamic Email Templating Lead:** Chikairo Blessing (`@blessing`)
-  * Handlebars/MJML compilation engine, universal ECX 7.0 responsive layout, pre-built template catalog, and plain-text fallback generation.
+* **Dynamic Email Templating:** Divine Valentine Owai (`@divine`), from 2 December 2026
+  * Handlebars/MJML compilation engine, universal ECX 7.0 responsive layout, pre-built template catalog, and plain-text fallback generation. Built by Eyitayo Obembe (PR #8).
+* **Frontend Lead:** Kenzy, from 2 December 2026
+  * React + shadcn/ui dashboard in `apps/web`: upload wizard, template preview, test-send and dispatch, live campaign monitor.
 * **Product Owner / Dev Lead:** Eyitayo Obembe (`@eyitayo`)
+  * Product decisions, sprint acceptance, and GO54 DNS authentication (SPF, DKIM, DMARC).
 
 ---
 
