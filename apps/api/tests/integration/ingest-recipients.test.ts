@@ -61,8 +61,13 @@ describe.skipIf(!available)("ingestCampaignRecipients against real Postgres", ()
       db,
     );
 
-    expect(firstResult.status).toBe("COMPLETED");
-    expect(firstResult.insertedCount).toBe(2);
+    expect(firstResult.uploadId).toBeTruthy();
+    expect(firstResult.rowsTotal).toBe(2);
+    expect(firstResult.rowsValid).toBe(2);
+    expect(firstResult.rowsInvalid).toBe(0);
+    expect(firstResult.rowsDuplicate).toBe(0);
+    expect(firstResult.rowsSuppressed).toBe(0);
+    expect(firstResult.rowIssuesTruncated).toBe(false);
 
     const secondCsv = [
       "email,full_name",
@@ -79,13 +84,18 @@ describe.skipIf(!available)("ingestCampaignRecipients against real Postgres", ()
       db,
     );
 
-    expect(secondResult.status).toBe("COMPLETED");
-    expect(secondResult.insertedCount).toBe(1);
+    expect(secondResult.uploadId).toBeTruthy();
+    expect(secondResult.rowsTotal).toBe(2);
+    expect(secondResult.rowsValid).toBe(1);
+    expect(secondResult.rowsDuplicate).toBe(1);
+    expect(secondResult.rowsInvalid).toBe(0);
+    expect(secondResult.rowsSuppressed).toBe(0);
+    expect(secondResult.rowIssuesTruncated).toBe(false);
     expect(secondResult.rowIssues).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          rawEmail: "second@ecx.test",
-          reason: "ALREADY_IN_CAMPAIGN",
+          rawValue: "second@ecx.test",
+          type: "DUPLICATE",
         }),
       ]),
     );
