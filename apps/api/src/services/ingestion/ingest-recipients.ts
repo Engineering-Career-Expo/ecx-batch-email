@@ -15,7 +15,11 @@ const INSERT_BATCH_SIZE = 1000;
 const SUPPRESSION_QUERY_BATCH_SIZE = 1000;
 const MAX_ROW_ISSUES = 100;
 
-export type RowIssueType = 'INVALID_EMAIL' | 'DUPLICATE' | 'SUPPRESSED';
+export type RowIssueType =
+  | 'INVALID_EMAIL'
+  | 'DUPLICATE'
+  | 'SUPPRESSED'
+  | 'SYSTEM_ERROR';
 
 export interface RowIssue {
   row: number;
@@ -69,42 +73,60 @@ export async function ingestCampaignRecipients(
     input.maxBytes ?? MAX_UPLOAD_BYTES,
   );
 
-  return database.transaction(async (tx) => {
-    const [campaign] = await tx
-      .select({
-        id: campaigns.id,
-        status: campaigns.status,
-      })
-      .from(campaigns)
-      .where(eq(campaigns.id, input.campaignId))
-      .for('update');
+  const [campaignCheck] = await database
+    .select({
+      id: campaigns.id,
+      status: campaigns.status,
+    })
+    .from(campaigns)
+    .where(eq(campaigns.id, input.campaignId));
 
-    if (!campaign) {
-      throw new Error(`Campaign not found: ${input.campaignId}`);
-    }
+  if (!campaignCheck) {
+    throw new Error(`Campaign not found: ${input.campaignId}`);
+  }
 
-    if (campaign.status !== 'DRAFT') {
-      throw new Error(
-        `Cannot ingest recipients for campaign ${input.campaignId} in status ${campaign.status}; expected DRAFT`,
-      );
-    }
+  if (campaignCheck.status !== 'DRAFT') {
+    throw new Error(
+      `Cannot ingest recipients for campaign ${input.campaignId} in status ${campaignCheck.status}; expected DRAFT`,
+    );
+  }
 
-    const [uploadRow] = await tx
-      .insert(uploads)
-      .values({
-        campaignId: input.campaignId,
-        filename: input.filename,
-        totalRows: 0,
-        validRows: 0,
-        invalidRows: 0,
-        status: 'PROCESSING',
-        uploadedBy: input.uploadedBy ?? null,
-      })
-      .returning();
+  const [uploadRow] = await database
+    .insert(uploads)
+    .values({
+      campaignId: input.campaignId,
+      filename: input.filename,
+      totalRows: 0,
+      validRows: 0,
+      invalidRows: 0,
+      status: 'PROCESSING',
+      uploadedBy: input.uploadedBy ?? null,
+    })
+    .returning();
 
-    const uploadId = uploadRow!.id;
+  const uploadId = uploadRow!.id;
 
-    try {
+  try {
+    return await database.transaction(async (tx) => {
+      const [campaign] = await tx
+        .select({
+          id: campaigns.id,
+          status: campaigns.status,
+        })
+        .from(campaigns)
+        .where(eq(campaigns.id, input.campaignId))
+        .for('update');
+
+      if (!campaign) {
+        throw new Error(`Campaign not found: ${input.campaignId}`);
+      }
+
+      if (campaign.status !== 'DRAFT') {
+        throw new Error(
+          `Cannot ingest recipients for campaign ${input.campaignId} in status ${campaign.status}; expected DRAFT`,
+        );
+      }
+
       const issues: RowIssue[] = [];
       let rowsInvalid = 0;
       let rowsDuplicate = 0;
@@ -260,23 +282,24 @@ export async function ingestCampaignRecipients(
         rowIssues,
         rowIssuesTruncated,
       };
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      await tx
-        .update(uploads)
-        .set({
-          status: 'FAILED',
-          rowIssues: [
-            {
-              row: 0,
-              type: 'INVALID_EMAIL',
-              rawValue: '',
-              detail: errorMessage,
-            },
-          ],
-        })
-        .where(eq(uploads.id, uploadId));
-      throw err;
-    }
-  });
+    });
+  } catch (err) {
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    await database
+      .update(uploads)
+      .set({
+        status: 'FAILED',
+        rowIssues: [
+          {
+            row: 0,
+            type: 'SYSTEM_ERROR',
+            rawValue: '',
+            detail: errorMessage,
+          },
+        ],
+      })
+      .where(eq(uploads.id, uploadId))
+      .catch(() => undefined);
+    throw err;
+  }
 }
