@@ -62,9 +62,20 @@ export const beforeTimestampCursor = (column: AnyColumn, idColumn: AnyColumn, cu
   sql`(${column}, ${idColumn}) < (${cursor.t}::timestamptz, ${cursor.id}::uuid)`;
 
 // ---------------------------------------------------------------------------
-// Integer keys: ORDER BY <unique integer> ASC
+// Integer keys: ORDER BY <integer> ASC, id ASC
 // ---------------------------------------------------------------------------
 
-export const positionCursorSchema = z.object({ p: z.number().int().nonnegative() }).strict();
+/**
+ * The id tie-break is deliberate: campaign_recipients.position is unique in
+ * practice but not by constraint, and paging on a non-unique key alone skips
+ * every row that shares the boundary value.
+ */
+export const positionCursorSchema = z
+  .object({ p: z.number().int().nonnegative(), id: z.string().uuid() })
+  .strict();
 
 export type PositionCursor = z.infer<typeof positionCursorSchema>;
+
+/** "Rows after the cursor" for a (column ASC, id ASC) ordering. */
+export const afterPositionCursor = (column: AnyColumn, idColumn: AnyColumn, cursor: PositionCursor): SQL =>
+  sql`(${column}, ${idColumn}) > (${cursor.p}::int, ${cursor.id}::uuid)`;
