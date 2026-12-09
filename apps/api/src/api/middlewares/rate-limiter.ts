@@ -171,3 +171,23 @@ export const testSendRateLimiter = createRateLimiter({
   ...TEST_SEND_POLICY,
   keyBy: (req) => req.user?.id ?? clientIp(req),
 });
+
+/**
+ * Recipient-upload throttling. Each call buffers up to 4 MB and parses it
+ * (XLSX parsing is CPU-heavy), so a looping client or script would tie up the
+ * function. Generous for a human fixing and re-uploading a sheet.
+ *
+ * failOpen for the same reason as test-send: a Redis outage must not block
+ * the ingestion step every campaign needs.
+ */
+export const UPLOAD_POLICY = {
+  name: "upload",
+  limit: 10,
+  windowSeconds: 60,
+  failOpen: true,
+} as const;
+
+export const uploadRateLimiter = createRateLimiter({
+  ...UPLOAD_POLICY,
+  keyBy: (req) => req.user?.id ?? clientIp(req),
+});
