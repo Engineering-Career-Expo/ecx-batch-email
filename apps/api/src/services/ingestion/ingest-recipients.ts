@@ -1,13 +1,28 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db as defaultDb } from '../../db/index.js';
-import { campaignRecipients, campaigns, uploads } from '../../db/schema.js';
+import {
+  campaignRecipients,
+  campaigns,
+  suppressionList,
+  uploads,
+} from '../../db/schema.js';
 import {
   MAX_UPLOAD_BYTES,
   parseRecipientUploadStream,
-  type InvalidRecipientRow,
 } from './streaming-parser.js';
 
 const INSERT_BATCH_SIZE = 1000;
+const SUPPRESSION_QUERY_BATCH_SIZE = 1000;
+const MAX_ROW_ISSUES = 100;
+
+export type RowIssueType = 'INVALID_EMAIL' | 'DUPLICATE' | 'SUPPRESSED';
+
+export interface RowIssue {
+  row: number;
+  type: RowIssueType;
+  rawValue: string;
+  detail: string;
+}
 
 export interface IngestCampaignRecipientsInput {
   campaignId: string;
@@ -19,12 +34,29 @@ export interface IngestCampaignRecipientsInput {
 
 export interface IngestCampaignRecipientsResult {
   uploadId: string;
-  status: 'COMPLETED' | 'FAILED';
-  totalRows: number;
-  validRows: number;
-  invalidRows: number;
-  insertedCount: number;
-  rowIssues: InvalidRecipientRow[];
+  rowsTotal: number;
+  rowsValid: number;
+  rowsInvalid: number;
+  rowsDuplicate: number;
+  rowsSuppressed: number;
+  rowIssues: RowIssue[];
+  rowIssuesTruncated: boolean;
+}
+
+function finalizeIssues(allIssues: RowIssue[]): {
+  rowIssues: RowIssue[];
+  rowIssuesTruncated: boolean;
+} {
+  if (allIssues.length <= MAX_ROW_ISSUES) {
+    return {
+      rowIssues: allIssues,
+      rowIssuesTruncated: false,
+    };
+  }
+  return {
+    rowIssues: allIssues.slice(0, MAX_ROW_ISSUES),
+    rowIssuesTruncated: true,
+  };
 }
 
 export async function ingestCampaignRecipients(
@@ -73,6 +105,70 @@ export async function ingestCampaignRecipients(
     const uploadId = uploadRow!.id;
 
     try {
+      const issues: RowIssue[] = [];
+      let rowsInvalid = 0;
+      let rowsDuplicate = 0;
+      let rowsSuppressed = 0;
+
+      // 1. Sort parser rejects into invalid vs duplicate-in-file
+      for (const bad of parsed.invalidRows) {
+        if (bad.reason === 'DUPLICATE_EMAIL') {
+          rowsDuplicate += 1;
+          issues.push({
+            row: bad.rowNumber,
+            type: 'DUPLICATE',
+            rawValue: bad.rawEmail,
+            detail: 'Duplicate email in uploaded file',
+          });
+        } else {
+          rowsInvalid += 1;
+          issues.push({
+            row: bad.rowNumber,
+            type: 'INVALID_EMAIL',
+            rawValue: bad.rawEmail,
+            detail: bad.reason,
+          });
+        }
+      }
+
+      // 2. Check active suppression list (removed_at IS NULL)
+      const candidateEmails = Array.from(
+        new Set(parsed.validRows.map((r) => r.email.toLowerCase())),
+      );
+      const suppressedEmails = new Set<string>();
+
+      for (let i = 0; i < candidateEmails.length; i += SUPPRESSION_QUERY_BATCH_SIZE) {
+        const batch = candidateEmails.slice(i, i + SUPPRESSION_QUERY_BATCH_SIZE);
+        const rows = await tx
+          .select({ email: suppressionList.email })
+          .from(suppressionList)
+          .where(
+            and(
+              inArray(suppressionList.email, batch),
+              isNull(suppressionList.removedAt),
+            ),
+          );
+
+        for (const r of rows) {
+          suppressedEmails.add(r.email.toLowerCase());
+        }
+      }
+
+      const sendableRows = parsed.validRows.filter((row) => {
+        if (suppressedEmails.has(row.email.toLowerCase())) {
+          rowsSuppressed += 1;
+          issues.push({
+            row: row.rowNumber,
+            type: 'SUPPRESSED',
+            rawValue: row.rawEmail,
+            detail: 'Email is on the active suppression list',
+          });
+          return false;
+        }
+        return true;
+      });
+
+      // 3. Insert non-suppressed rows, catching any already in this campaign
       const [{ maxPosition }] = await tx
         .select({
           maxPosition: sql<number>`coalesce(max(${campaignRecipients.position}), 0)`,
@@ -82,7 +178,7 @@ export async function ingestCampaignRecipients(
 
       const basePosition = Number(maxPosition);
 
-      const candidateValues = parsed.validRows.map((row, idx) => ({
+      const candidateValues = sendableRows.map((row, idx) => ({
         rowNumber: row.rowNumber,
         rawEmail: row.rawEmail,
         position: basePosition + idx + 1,
@@ -113,29 +209,27 @@ export async function ingestCampaignRecipients(
         }
       }
 
-      const conflictIssues: InvalidRecipientRow[] = candidateValues
-        .filter((item) => !insertedEmails.has(item.email.toLowerCase()))
-        .map((item) => ({
-          rowNumber: item.rowNumber,
-          rawEmail: item.rawEmail,
-          reason: 'ALREADY_IN_CAMPAIGN',
-        }));
+      for (const item of candidateValues) {
+        if (!insertedEmails.has(item.email.toLowerCase())) {
+          rowsDuplicate += 1;
+          issues.push({
+            row: item.rowNumber,
+            type: 'DUPLICATE',
+            rawValue: item.rawEmail,
+            detail: 'Email already exists in this campaign',
+          });
+        }
+      }
 
-      const rowIssues: InvalidRecipientRow[] = [
-        ...parsed.invalidRows,
-        ...conflictIssues,
-      ];
+      const rowsValid = insertedEmails.size;
+      const rowsTotal = parsed.totalRowsRead;
+      const { rowIssues, rowIssuesTruncated } = finalizeIssues(issues);
 
-      const insertedCount = insertedEmails.size;
-      const totalRows = parsed.totalRowsRead;
-      const validCount = parsed.validRows.length;
-      const invalidCount = rowIssues.length;
-
-      if (insertedCount > 0) {
+      if (rowsValid > 0) {
         await tx
           .update(campaigns)
           .set({
-            totalRecipients: sql`coalesce(${campaigns.totalRecipients}, 0) + ${insertedCount}`,
+            totalRecipients: sql`coalesce(${campaigns.totalRecipients}, 0) + ${rowsValid}`,
           })
           .where(
             and(
@@ -148,9 +242,9 @@ export async function ingestCampaignRecipients(
       await tx
         .update(uploads)
         .set({
-          totalRows,
-          validRows: validCount,
-          invalidRows: invalidCount,
+          totalRows: rowsTotal,
+          validRows: rowsValid,
+          invalidRows: rowsInvalid + rowsDuplicate + rowsSuppressed,
           rowIssues,
           status: 'COMPLETED',
         })
@@ -158,12 +252,13 @@ export async function ingestCampaignRecipients(
 
       return {
         uploadId,
-        status: 'COMPLETED',
-        totalRows,
-        validRows: validCount,
-        invalidRows: invalidCount,
-        insertedCount,
+        rowsTotal,
+        rowsValid,
+        rowsInvalid,
+        rowsDuplicate,
+        rowsSuppressed,
         rowIssues,
+        rowIssuesTruncated,
       };
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
@@ -171,7 +266,14 @@ export async function ingestCampaignRecipients(
         .update(uploads)
         .set({
           status: 'FAILED',
-          rowIssues: [{ rowNumber: 0, rawEmail: '', reason: errorMessage }],
+          rowIssues: [
+            {
+              row: 0,
+              type: 'INVALID_EMAIL',
+              rawValue: '',
+              detail: errorMessage,
+            },
+          ],
         })
         .where(eq(uploads.id, uploadId));
       throw err;
