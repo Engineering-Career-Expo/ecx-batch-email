@@ -77,6 +77,10 @@ export function createControlPlaneFixtures(label: string) {
       id: randomUUID(), email: `lead-${run}@ecx.test`, fullName: "Lee Lead",
       role: "TRACK_LEAD", trackIds: [ids.trackA], tokenVersion: 0, isActive: true,
     },
+    chair: {
+      id: randomUUID(), email: `chair-${run}@ecx.test`, fullName: "Cho Chair",
+      role: "CHAIRPERSON", trackIds: [], tokenVersion: 0, isActive: true,
+    },
   } satisfies Record<string, AuthPrincipal>;
   type Who = keyof typeof principals;
 
@@ -90,6 +94,7 @@ export function createControlPlaneFixtures(label: string) {
   async function setup(templates: { v1?: { subject: string; html: string }; v2?: { subject: string; html: string } } = {}) {
     tokens.admin = await signAccessToken({ sub: principals.admin.id, tv: 0 });
     tokens.lead = await signAccessToken({ sub: principals.lead.id, tv: 0 });
+    tokens.chair = await signAccessToken({ sub: principals.chair.id, tv: 0 });
 
     // Real rows: test_sent_by, dispatched_by, paused_by and cancelled_by
     // reference users(id). Auth itself is still resolved by loadUser.
@@ -232,6 +237,7 @@ export function createControlPlaneFixtures(label: string) {
 
   return {
     sql,
+    run,
     ids,
     principals,
     bearer,

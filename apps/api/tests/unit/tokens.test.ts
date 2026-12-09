@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { createHmac } from "node:crypto";
 import { SignJWT } from "jose";
 import {
+  MAX_UNSUBSCRIBE_TOKEN_LENGTH,
   createUnsubscribeToken,
   hashPassword,
   signAccessToken,
@@ -83,7 +85,16 @@ describe("access tokens", () => {
 });
 
 describe("unsubscribe tokens", () => {
-  const claims = { campaignId: "camp-1", recipientId: "rec-1" };
+  const CAMPAIGN = "6f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f";
+  const RECIPIENT = "0b9a8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d";
+  const claims = { campaignId: CAMPAIGN, recipientId: RECIPIENT };
+
+  /** A token whose signature is genuine for an arbitrary payload. */
+  const signRaw = (raw: string): string => {
+    const payload = Buffer.from(raw, "utf8").toString("base64url");
+    const signature = createHmac("sha256", env.UNSUBSCRIBE_TOKEN_SECRET).update(payload).digest("base64url");
+    return `${payload}.${signature}`;
+  };
 
   it("round-trips both ids", () => {
     expect(verifyUnsubscribeToken(createUnsubscribeToken(claims))).toEqual(claims);
@@ -93,8 +104,8 @@ describe("unsubscribe tokens", () => {
   // else, or the same person from a campaign they were never sent.
   it("produces a different token per recipient and per campaign", () => {
     const a = createUnsubscribeToken(claims);
-    const b = createUnsubscribeToken({ ...claims, recipientId: "rec-2" });
-    const c = createUnsubscribeToken({ ...claims, campaignId: "camp-2" });
+    const b = createUnsubscribeToken({ ...claims, recipientId: "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f" });
+    const c = createUnsubscribeToken({ ...claims, campaignId: "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a" });
 
     expect(new Set([a, b, c]).size).toBe(3);
   });
@@ -102,7 +113,7 @@ describe("unsubscribe tokens", () => {
   it("rejects a tampered payload", () => {
     const token = createUnsubscribeToken(claims);
     const [, signature] = token.split(".");
-    const forged = Buffer.from("camp-1:rec-999", "utf8").toString("base64url");
+    const forged = Buffer.from(`${CAMPAIGN}:1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f`, "utf8").toString("base64url");
 
     expect(verifyUnsubscribeToken(`${forged}.${signature}`)).toBeNull();
   });
@@ -118,6 +129,25 @@ describe("unsubscribe tokens", () => {
     expect(verifyUnsubscribeToken("no-dot")).toBeNull();
     expect(verifyUnsubscribeToken(".")).toBeNull();
     expect(verifyUnsubscribeToken("a.b.c.d")).toBeNull();
+  });
+
+  it("rejects a token with an extra segment, even when the first two are genuine", () => {
+    expect(verifyUnsubscribeToken(`${createUnsubscribeToken(claims)}.extra`)).toBeNull();
+  });
+
+  it("rejects an oversized token before doing any HMAC work", () => {
+    expect(verifyUnsubscribeToken("a".repeat(MAX_UNSUBSCRIBE_TOKEN_LENGTH + 1))).toBeNull();
+  });
+
+  // The ids go straight into uuid columns; a non-UUID would surface as a
+  // Postgres 22P02 (500) instead of a client error. Signed correctly, so the
+  // signature check alone would let these through.
+  it("rejects correctly signed payloads whose ids are not exactly two UUIDs", () => {
+    expect(verifyUnsubscribeToken(signRaw("camp-1:rec-1"))).toBeNull();
+    expect(verifyUnsubscribeToken(signRaw(`${CAMPAIGN}:not-a-uuid`))).toBeNull();
+    expect(verifyUnsubscribeToken(signRaw(`${CAMPAIGN}:${RECIPIENT}:${RECIPIENT}`))).toBeNull();
+    expect(verifyUnsubscribeToken(signRaw(CAMPAIGN))).toBeNull();
+    expect(verifyUnsubscribeToken(signRaw(`${CAMPAIGN}:${RECIPIENT}`))).toEqual(claims);
   });
 
   // These links live in inboxes indefinitely; an expired unsubscribe link is a
