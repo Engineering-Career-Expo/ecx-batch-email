@@ -37,11 +37,16 @@ export async function getCampaignTelemetryCounts(
     countsByStatus.set(row.status, Number(row.count));
   }
 
+  const sentCount = countsByStatus.get('SENT') ?? 0;
+  const deliveredCount = countsByStatus.get('DELIVERED') ?? 0;
+  const bouncedCount = countsByStatus.get('BOUNCED') ?? 0;
+  const complainedCount = countsByStatus.get('COMPLAINED') ?? 0;
+
   return {
-    sent_count: countsByStatus.get('SENT') ?? 0,
-    delivered_count: countsByStatus.get('DELIVERED') ?? 0,
-    bounced_count: countsByStatus.get('BOUNCED') ?? 0,
-    complained_count: countsByStatus.get('COMPLAINED') ?? 0,
+    sent_count: sentCount + deliveredCount + bouncedCount + complainedCount,
+    delivered_count: deliveredCount,
+    bounced_count: bouncedCount,
+    complained_count: complainedCount,
     suppressed_count: countsByStatus.get('SUPPRESSED') ?? 0,
     failed_count: countsByStatus.get('FAILED') ?? 0,
     total_chunks: Number(chunkSummary?.totalChunks ?? 0),
