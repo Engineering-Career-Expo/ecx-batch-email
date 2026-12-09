@@ -1,6 +1,11 @@
 import { Router } from "express";
 import { requireAuth } from "../../middlewares/auth.js";
-import { dispatchRateLimiter, loginRateLimiter, testSendRateLimiter } from "../../middlewares/rate-limiter.js";
+import {
+  dispatchRateLimiter,
+  loginRateLimiter,
+  testSendRateLimiter,
+  uploadRateLimiter,
+} from "../../middlewares/rate-limiter.js";
 import { createDefaultControlDeps } from "../../../services/campaigns/default-deps.js";
 import { createAuthRouter } from "./auth.js";
 import { createCampaignsRouter } from "./campaigns.js";
@@ -19,6 +24,7 @@ export function createV1Router(overrides: Partial<V1RouterOptions> = {}): Router
     dispatchLimiter: overrides.dispatchLimiter ?? dispatchRateLimiter,
     testSendLimiter: overrides.testSendLimiter ?? testSendRateLimiter,
     loginLimiter: overrides.loginLimiter ?? loginRateLimiter,
+    uploadLimiter: overrides.uploadLimiter ?? uploadRateLimiter,
     deps: overrides.deps ?? createDefaultControlDeps(),
   };
 

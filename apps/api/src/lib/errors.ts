@@ -29,6 +29,7 @@ export type ErrorCode =
   | "VALIDATION_FAILED"
   | "CONFLICT"
   | "PAYLOAD_TOO_LARGE"
+  | "UNSUPPORTED_MEDIA_TYPE"
   | "MALFORMED_BODY"
   | "RATE_LIMITED"
   | "LEASE_HELD"
@@ -116,6 +117,12 @@ export class MalformedBodyError extends PublicError {
 export class PayloadTooLargeError extends PublicError {
   constructor(message = "Request body exceeds the allowed size", details?: unknown) {
     super({ status: 413, code: "PAYLOAD_TOO_LARGE", message, details });
+  }
+}
+
+export class UnsupportedMediaTypeError extends PublicError {
+  constructor(message = "Unsupported file type", details?: unknown) {
+    super({ status: 415, code: "UNSUPPORTED_MEDIA_TYPE", message, details });
   }
 }
 

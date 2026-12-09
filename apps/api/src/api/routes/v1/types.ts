@@ -11,4 +11,6 @@ export interface V1RouterOptions {
   testSendLimiter: RequestHandler;
   /** Throttles POST /auth/login per email+IP, then per email (rate-limiter.ts LOGIN_POLICIES). */
   loginLimiter: RequestHandler[];
+  /** Throttles POST /campaigns/:id/recipients/upload per user (rate-limiter.ts UPLOAD_POLICY). */
+  uploadLimiter: RequestHandler;
 }
