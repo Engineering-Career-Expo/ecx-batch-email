@@ -27,6 +27,7 @@ import { campaignTrackResolver } from "../../middlewares/campaign-scope.js";
 import { isWithinTrackScope } from "../../middlewares/permissions.js";
 import { uuidParam, validateBody } from "../../middlewares/validate.js";
 import { createDispatchRouter } from "./dispatch.js";
+import { createIngestionRouter } from "./ingestion.js";
 import type { V1RouterOptions } from "./types.js";
 
 /**
@@ -115,6 +116,7 @@ export function createCampaignsRouter(options: V1RouterOptions): Router {
 
   router.use(requireAuth);
   router.use("/:id", createDispatchRouter(options));
+  router.use("/:id/recipients", createIngestionRouter(options));
 
   // --- CRUD ----------------------------------------------------------------
 
