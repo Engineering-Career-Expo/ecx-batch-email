@@ -433,7 +433,49 @@ To enable parallel development without blocking, team members must adhere to the
   }
   ```
 * **Campaign Telemetry Polling Schema:**
-  `GET /api/v1/campaigns/:id` returns live counters aggregated in Postgres (`sent_count`, `delivered_count`, `bounced_count`, `complained_count`, `suppressed_count`, `failed_count`, `total_chunks`, `status`).
+  `GET /api/v1/campaigns/:id` returns the campaign with live counters, computed in Postgres from recipient and chunk statuses on every read. The response is sent with `Cache-Control: no-store`, and the monitor polls it while a campaign is sending. Timestamps are ISO 8601 strings.
+  ```json
+  {
+    "campaign": {
+      "id": "uuid",
+      "name": "Interview invitations, Batch A",
+      "status": "SENDING",
+      "trackId": "uuid",
+      "templateVersionId": "uuid",
+      "totalRecipients": 1240,
+      "createdBy": { "id": "uuid", "fullName": "Ada Admin" },
+      "createdAt": "2026-12-09T10:00:00.000Z",
+      "updatedAt": "2026-12-09T10:05:00.000Z",
+      "dispatchedAt": "2026-12-09T10:05:00.000Z",
+      "epoch": 1,
+      "testSentAt": "2026-12-09T10:02:00.000Z",
+      "testTemplateVersionId": "uuid",
+      "counters": {
+        "totalRecipients": 1240,
+        "pending": 340,
+        "sent": 889,
+        "delivered": 480,
+        "bounced": 8,
+        "complained": 1,
+        "suppressed": 2,
+        "failed": 9,
+        "cancelled": 0
+      },
+      "chunks": {
+        "total": 13,
+        "byStatus": {
+          "PLANNED": 0, "QUEUED": 3, "SENDING": 1, "RETRY": 0, "HELD": 0,
+          "SENT": 9, "FAILED": 0, "CANCELLED": 0, "NEEDS_REVIEW": 0
+        }
+      }
+    }
+  }
+  ```
+  - **`counters.sent`** counts every recipient the provider accepted: `SENT + DELIVERED + BOUNCED + COMPLAINED`. It never falls as delivery webhooks arrive, so the progress bar never moves backwards. `delivered`, `bounced` and `complained` are subsets of it.
+  - **Every other counter** counts the recipients in exactly one status. `pending + SENT-only + delivered + bounced + complained + suppressed + failed + cancelled = counters.totalRecipients`.
+  - **`campaign.totalRecipients`** is the stored total set at upload time. **`counters.totalRecipients`** is the live row count. The two match unless rows are added or removed after upload.
+  - **`chunks.byStatus`** always lists all nine chunk statuses, with zero for any status that has no chunks.
+  - **Needs attention view:** `GET /api/v1/campaigns/:id/recipients?status=FAILED` (or `BOUNCED`, `SUPPRESSED`, …) returns `{ "items": [...], "nextCursor": "..." | null }` in file order. Pass `nextCursor` back as `?cursor=` to get the next page.
 
 ---
 
