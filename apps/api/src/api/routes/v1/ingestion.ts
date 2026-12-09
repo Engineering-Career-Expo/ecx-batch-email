@@ -52,7 +52,10 @@ type SupportedExtension = (typeof SUPPORTED_EXTENSIONS)[number];
 /** Every .xlsx is a ZIP archive, which always starts with these four bytes. */
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 
-const upload = multer({
+// Cast because @types/multer resolves @types/express from the workspace root
+// while the app resolves apps/api's copy: identical at runtime, two distinct
+// Request types to the compiler.
+const upload: RequestHandler = multer({
   storage: multer.memoryStorage(),
   limits: {
     fileSize: MAX_UPLOAD_BYTES,
@@ -63,7 +66,7 @@ const upload = multer({
     parts: 6,
     headerPairs: 50,
   },
-}).single("file");
+}).single("file") as unknown as RequestHandler;
 
 /** Runs multer and turns its failures into client errors. */
 const receiveFile: RequestHandler = (req, res, next) => {
