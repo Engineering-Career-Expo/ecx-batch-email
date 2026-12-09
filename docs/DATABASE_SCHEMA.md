@@ -411,3 +411,6 @@ erDiagram
    Campaign deletion cascades to `uploads`, `campaign_recipients`, and `dispatch_chunks`. In contrast, `suppression_list` and `webhook_events` deliberately use `ON DELETE SET NULL` or no foreign keys so compliance records survive campaign deletions.
 5. **Observability via Structured Logs:**
    Because unified audit and attempt tables were consolidated, every log line produced by `apps/api` must include `campaign_id` and `chunk_id` for complete log correlation.
+
+6. **Row Level Security (RLS):**
+   All tables enable Row Level Security (`ALTER TABLE "<table>" ENABLE ROW LEVEL SECURITY;`) with no public policies so Supabase Data API roles have no access while the API connects as table owner. Any new table must enable RLS in the migration that creates it.
