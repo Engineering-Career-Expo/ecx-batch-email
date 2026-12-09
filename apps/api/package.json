@@ -18,6 +18,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "tsx scripts/smoke.ts",
+    "user:create": "tsx scripts/create-user.ts",
     "preview:templates": "tsx scripts/preview-templates.ts"
   },
   "dependencies": {
