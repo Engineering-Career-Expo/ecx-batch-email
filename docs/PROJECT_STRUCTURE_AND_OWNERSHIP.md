@@ -3,7 +3,8 @@
 **Architecture Version:** 2.0 (Serverless Queue Architecture: Upstash QStash + Resend Batch + Managed Pooled PostgreSQL via Drizzle ORM)  
 **Document Status:** Approved Architecture Plan  
 **Target Date:** November 2026 (Africa/Lagos)  
-**System Source of Truth:** `ECX-Batch-Email-PRD-v2.md` & Production Database Schema (10 Tables)
+**System Source of Truth:** `ECX-Batch-Email-PRD-v2.md` & Production Database Schema (10 Tables)  
+**Ownership Revised:** 2 December 2026, at the start of Sprint 2. Divine Valentine Owai takes over dynamic templating from Eyitayo Obembe, who continues as Product Owner. Kenzy joins as the frontend owner, replacing Adekanye Olumide & Team. See Section 3.
 
 ---
 
@@ -235,15 +236,21 @@ graph TD
         I5["Suppression & Unsubscribe Endpoints"]
     end
 
-    subgraph Eyitayo ["Eyitayo Obembe (PO & Dynamic Templating Lead)"]
+    subgraph Templates ["Divine Valentine Owai (Dynamic Templating, from Eyitayo, Dec 2026)"]
         T1["Handlebars Engine & MJML Precompiler"]
         T2["Master ECX Layout & Track Styling"]
         T3["Template Catalog & Plaintext Fallback"]
         T4["Deterministic renderChunk Function"]
+        T6["Template CRUD & Live Preview API"]
+    end
+
+    subgraph Eyitayo ["Eyitayo Obembe (Product Owner)"]
+        P1["Product Decisions & Prioritisation"]
+        P2["Sprint Acceptance"]
         T5["DNS Authentication (SPF/DKIM/DMARC)"]
     end
 
-    subgraph Adekanye ["Adekanye Olumide & Team (Frontend & UI Lead)"]
+    subgraph Frontend ["Kenzy (Frontend & UI, from Dec 2026)"]
         A1["shadcn/ui Dashboard Architecture"]
         A2["Flow 1: File Dropzone & Ingestion Audit"]
         A3["Flow 2: Template Picker & Live Preview"]
@@ -262,6 +269,7 @@ graph TD
 
 ### 3.1 Divine Valentine Owai — Project Lead & Distributed Systems
 * **Role Accountability:** System reliability, queue throughput, provider-limit adherence, hosting infrastructure, environments, and fault resilience.
+* **Also owns (from 2 December 2026):** dynamic templating (Section 3.4, taken over from Eyitayo Obembe).
 * **Owned Directories & Files:**
   - `apps/api/src/config/*` (`env.ts`, `constants.ts`)
   - `apps/api/src/services/queue/*` (`qstash-client.ts`, `publisher.ts`, `chunk-lease.ts`, `watchdog-service.ts`)
@@ -321,8 +329,9 @@ graph TD
 
 ---
 
-### 3.4 Eyitayo Obembe — PO & Dynamic Email Templating Lead
-* **Role Accountability:** Template compilation performance, layout rendering, visual brand compliance, template catalog, and DNS deliverability governance.
+### 3.4 Divine Valentine Owai — Dynamic Email Templating
+* **Ownership:** Taken over from Eyitayo Obembe on 2 December 2026. Eyitayo built the engine, master layout, catalog and `renderChunk` (PR #8); Divine owns maintenance and the remaining work, starting with the template CRUD and live preview endpoint.
+* **Role Accountability:** Template compilation performance, layout rendering, visual brand compliance, and the template catalog. DNS deliverability governance stays with the Product Owner (Section 3.6).
 * **Owned Directories & Files:**
   - `apps/api/src/services/templates/*` (`compiler.ts`, `renderer.ts`, `helpers.ts`, `master-layout.ts`, `plaintext.ts`)
   - `apps/api/src/services/templates/catalog/*` (all pre-built standard templates)
@@ -339,11 +348,12 @@ graph TD
      - `admission-offer`
      - `rejection-encouragement`
      - `general-announcement`
-  6. **Deliverability & Governance:** DNS authentication on GO54 (SPF, DKIM, DMARC `v=DMARC1; p=none`) to satisfy the production release gate.
+  6. **Template CRUD & Live Preview API:** `routes/v1/templates.ts`. Save compiles through `compileTemplate` and rejects unsafe constructs; preview renders through `renderPreview`.
 
 ---
 
-### 3.5 Adekanye Olumide & Team — Frontend & UI Lead (Web Collaboration)
+### 3.5 Kenzy — Frontend & UI
+* **Ownership:** Kenzy joined on 2 December 2026, brought in by Eyitayo Obembe, and owns the frontend. It was previously assigned to Adekanye Olumide & Team (Web Collaboration).
 * **Role Accountability:** Chairperson user experience, design system implementation (shadcn/ui + Tailwind CSS), telemetry polling, and campaign action controls.
 * **Owned Directories & Files:**
   - `apps/web/src/*` (Entire web application)
@@ -368,6 +378,15 @@ graph TD
 
 ---
 
+### 3.6 Eyitayo Obembe — Product Owner
+* **Role Accountability:** Product direction, prioritisation, and acceptance. From 2 December 2026, Eyitayo steps back from day-to-day building to oversee the wider ECX 7.0 work; templating moved to Divine (Section 3.4).
+* **Core Deliverables:**
+  1. **Product Decisions:** Answer scope and behaviour questions raised during a sprint.
+  2. **Sprint Acceptance:** Accept each sprint's outcome, starting with the first end-to-end send in Sprint 2.
+  3. **Deliverability & Governance:** DNS authentication on GO54 (SPF, DKIM, DMARC `v=DMARC1; p=none`) to satisfy the production release gate. Start early: propagation and verification take days.
+
+---
+
 ## 4. Cross-Workstream Interfaces & Contracts
 
 To enable parallel development without blocking, team members must adhere to these exact interface contracts:
@@ -378,7 +397,7 @@ To enable parallel development without blocking, team members must adhere to the
 * **Send-Time Suppression Recheck:**
   Divine's `send-chunk` handler calls Mary's `freezeSendSet(chunkId)` function during the first lease claim, which filters out any recipient who entered `suppression_list` between upload and dispatch.
 
-### Contract 2: Eyitayo (Templates) $\rightarrow$ Divine (Queue / Worker)
+### Contract 2: Templates $\rightarrow$ Queue / Worker (both Divine since December 2026; originally Eyitayo $\rightarrow$ Divine)
 * **Batch Render Function:**
   ```typescript
   export function renderChunk(
@@ -396,7 +415,7 @@ To enable parallel development without blocking, team members must adhere to the
 * **Internal Job Signature Verification:**
   Ismail provides the `qstashVerifyMiddleware` that guards Divine's `/internal/jobs/*` routes.
 
-### Contract 4: Adekanye (Frontend) $\rightarrow$ Ismail & Mary (API & Data)
+### Contract 4: Kenzy (Frontend) $\rightarrow$ Ismail & Mary (API & Data)
 * **Ingestion Audit Response:**
   The API returns the audit object structured as:
   ```json
@@ -414,7 +433,49 @@ To enable parallel development without blocking, team members must adhere to the
   }
   ```
 * **Campaign Telemetry Polling Schema:**
-  `GET /api/v1/campaigns/:id` returns live counters aggregated in Postgres (`sent_count`, `delivered_count`, `bounced_count`, `complained_count`, `suppressed_count`, `failed_count`, `total_chunks`, `status`).
+  `GET /api/v1/campaigns/:id` returns the campaign with live counters, computed in Postgres from recipient and chunk statuses on every read. The response is sent with `Cache-Control: no-store`, and the monitor polls it while a campaign is sending. Timestamps are ISO 8601 strings.
+  ```json
+  {
+    "campaign": {
+      "id": "uuid",
+      "name": "Interview invitations, Batch A",
+      "status": "SENDING",
+      "trackId": "uuid",
+      "templateVersionId": "uuid",
+      "totalRecipients": 1240,
+      "createdBy": { "id": "uuid", "fullName": "Ada Admin" },
+      "createdAt": "2026-12-09T10:00:00.000Z",
+      "updatedAt": "2026-12-09T10:05:00.000Z",
+      "dispatchedAt": "2026-12-09T10:05:00.000Z",
+      "epoch": 1,
+      "testSentAt": "2026-12-09T10:02:00.000Z",
+      "testTemplateVersionId": "uuid",
+      "counters": {
+        "totalRecipients": 1240,
+        "pending": 340,
+        "sent": 889,
+        "delivered": 480,
+        "bounced": 8,
+        "complained": 1,
+        "suppressed": 2,
+        "failed": 9,
+        "cancelled": 0
+      },
+      "chunks": {
+        "total": 13,
+        "byStatus": {
+          "PLANNED": 0, "QUEUED": 3, "SENDING": 1, "RETRY": 0, "HELD": 0,
+          "SENT": 9, "FAILED": 0, "CANCELLED": 0, "NEEDS_REVIEW": 0
+        }
+      }
+    }
+  }
+  ```
+  - **`counters.sent`** counts every recipient the provider accepted: `SENT + DELIVERED + BOUNCED + COMPLAINED`. It never falls as delivery webhooks arrive, so the progress bar never moves backwards. `delivered`, `bounced` and `complained` are subsets of it.
+  - **Every other counter** counts the recipients in exactly one status. `pending + SENT-only + delivered + bounced + complained + suppressed + failed + cancelled = counters.totalRecipients`.
+  - **`campaign.totalRecipients`** is the stored total set at upload time. **`counters.totalRecipients`** is the live row count. The two match unless rows are added or removed after upload.
+  - **`chunks.byStatus`** always lists all nine chunk statuses, with zero for any status that has no chunks.
+  - **Needs attention view:** `GET /api/v1/campaigns/:id/recipients?status=FAILED` (or `BOUNCED`, `SUPPRESSED`, …) returns `{ "items": [...], "nextCursor": "..." | null }` in file order. Pass `nextCursor` back as `?cursor=` to get the next page.
 
 ---
 
@@ -424,7 +485,7 @@ To enable parallel development without blocking, team members must adhere to the
 | :--- | :--- | :--- | :--- |
 | **Phase 1: Foundation & Scaffold** | Monorepo setup, pooled Postgres Drizzle schema (10 tables), Handlebars/MJML engine, QStash/Resend batch spike | Divine, Mary, Eyitayo | Go/No-Go decision on QStash batch spike |
 | **Phase 2: Core Pipeline & UI** | CSV/XLSX streaming parser, QStash publisher, `send-chunk` handler, Campaign CRUD/Dispatch API, shadcn/ui wizard | All team members | Phase 1 schema & spike approval |
-| **Phase 3: Deliverability & Controls** | Resend Svix webhook receiver, auto-suppression, Pause/Resume/Cancel state machine, polled UI telemetry | Ismail, Mary, Divine, Adekanye | Phase 2 core pipeline operational |
+| **Phase 3: Deliverability & Controls** | Resend Svix webhook receiver, auto-suppression, Pause/Resume/Cancel state machine, polled UI telemetry | Ismail, Mary, Divine | Phase 2 core pipeline operational |
 | **Phase 4: Verification & Pilot** | Single test-send verification, fault-injection suite, 500-recipient simulated load test, GO54 DNS auth | All team members | Working end-to-end integration |
 
 ---
@@ -433,8 +494,8 @@ To enable parallel development without blocking, team members must adhere to the
 
 | Name | Role | Workstream Area | Approval Status |
 | :--- | :--- | :--- | :--- |
-| **Eyitayo Obembe** | Dev Team Lead & PO | Dynamic Templating & Deliverability | Pending Review |
-| **Divine Valentine Owai** | Project Lead | Distributed Systems & Queue Architecture | Pending Review |
+| **Eyitayo Obembe** | Dev Team Lead & PO | Product Ownership & DNS Deliverability | Pending Review |
+| **Divine Valentine Owai** | Project Lead | Distributed Systems & Queue Architecture, Dynamic Templating | Pending Review |
 | **Mary Adelaja** | Ingestion Lead | Database Schema & Data Processing | Pending Review |
 | **Ismail Olaiwon** | Tooling Specialist | REST Control Plane & Webhooks | Pending Review |
-| **Adekanye Olumide** | Frontend Lead | UI Dashboard & Telemetry Monitor | Pending Review |
+| **Kenzy** | Frontend Lead | UI Dashboard & Telemetry Monitor | Pending Review |

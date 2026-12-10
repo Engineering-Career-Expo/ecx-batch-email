@@ -5,7 +5,8 @@
 **Supersedes:** v1.1 (November 9, 2026)  
 **Product Owner:** Eyitayo Obembe, ECX 7.0 Development Team Lead  
 **Project Lead:** Divine Valentine Owai, Distributed Systems & Email Lead  
-**Engineers Assigned:** Mary Adelaja, Ismail Olaiwon, Eyitayo Obembe, Adekanye Olumide (Design & UI Collaboration)  
+**Engineers Assigned:** Mary Adelaja, Ismail Olaiwon, Divine Valentine Owai (also Dynamic Templating from 2 December 2026), Kenzy (Frontend, from 2 December 2026)  
+**Ownership Revised:** 2 December 2026. Eyitayo Obembe steps back to Product Owner only; templating moves to Divine, and Kenzy joins as frontend owner (Section 6).  
 **File Location:** `ECX-Batch-Email-PRD-v2.md`  
 
 ---
@@ -290,7 +291,7 @@ The frontend application lives in `apps/web`, styled with **shadcn/ui** and **Ta
 
 ```mermaid
 graph TD
-    subgraph Frontend ["Adekanye Olumide & Team (Frontend Dashboard)"]
+    subgraph Frontend ["Kenzy (Frontend Dashboard, from Dec 2026)"]
         UI1[shadcn/ui Init & Theme]
         UI2[Upload & Ingestion UI]
         UI3[Live Template Preview]
@@ -318,7 +319,7 @@ graph TD
         I4[Webhooks, Svix Verify, Idempotent Events]
     end
 
-    subgraph Templates ["Eyitayo Obembe (Dynamic Templating Lead)"]
+    subgraph Templates ["Divine Valentine Owai (Dynamic Templating, from Eyitayo, Dec 2026)"]
         B1[Handlebars Engine + MJML Precompile]
         B2[Master ECX Layout]
         B3[Template Catalog]
@@ -366,7 +367,9 @@ graph TD
 4. **Webhook receiver:** Svix verification, `webhook_events` idempotency, forward-only transitions, auto-suppression (Section 3.6).
 5. **Suppression APIs:** `GET`, `POST`, `DELETE /api/v1/suppression`; plus public one-click unsubscribe endpoint with signed tokens.
 
-### 6.4 Eyitayo Obembe — Dynamic Email Templating Lead
+### 6.4 Divine Valentine Owai — Dynamic Email Templating
+**Ownership:** taken over from Eyitayo Obembe on 2 December 2026. Items 1 to 5 were delivered by Eyitayo in PR #8; Divine owns them from here, plus item 6.
+
 **Accountability:** template engine, layouts, catalog, per-chunk render performance.
 
 1. **Handlebars engine** with strict XSS escaping and helpers (`formatDate`, `capitalize`, `ifEquals`, `default`).
@@ -376,8 +379,17 @@ graph TD
 5. **Plaintext fallback generator** and **batch render function** `renderChunk(template, recipients[]) → Resend payload[]` (pure, deterministic, unit-tested for 100-recipient chunks).
 6. **Template Preview API** for the live preview frame (unchanged).
 
-### 6.5 Adekanye Olumide & Team — Frontend Dashboard
+### 6.5 Kenzy — Frontend Dashboard
+**Ownership:** Kenzy joined on 2 December 2026 as frontend owner (previously Adekanye Olumide & Team).
+
 Deliver Section 5: polling telemetry, new badges and "Needs attention" card, dispatch dialog with chunk/ETA, retry actions, 4 MB upload cap messaging.
+
+### 6.6 Eyitayo Obembe — Product Owner
+**Accountability:** product direction, prioritisation, and sprint acceptance. From 2 December 2026 Eyitayo no longer builds day to day.
+
+1. **Product decisions** on scope and behaviour questions raised during a sprint.
+2. **Sprint acceptance**, starting with the first end-to-end send.
+3. **DNS authentication on GO54** (SPF, DKIM, DMARC), the production release gate. Start early: propagation and verification take days.
 
 ---
 
@@ -556,4 +568,5 @@ v1.1 approvals applied to the BullMQ architecture. Because the queue, compute, a
 | **Distributed Systems & Email Lead (Project Lead)** | Divine Valentine Owai | **Pending Review** |
 | **Backend Data & Ingestion Lead** | Mary Adelaja | **Pending Review** |
 | **Tooling & API Specialist** | Ismail Olaiwon | **Pending Review** |
-| **Dynamic Email Templating Lead** | Eyitayo Obembe | **Pending Review** |
+| **Dynamic Email Templating (from 2 December 2026)** | Divine Valentine Owai | **Pending Review** |
+| **Frontend (from 2 December 2026)** | Kenzy | **Pending Review** |

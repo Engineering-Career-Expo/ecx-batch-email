@@ -46,6 +46,7 @@ export interface CampaignFixture {
 export interface HarnessLimiters {
   dispatchLimiter?: RequestHandler;
   testSendLimiter?: RequestHandler;
+  uploadLimiter?: RequestHandler;
 }
 
 export type ChunkRow = {
@@ -207,6 +208,7 @@ export function createControlPlaneFixtures(label: string) {
         requireAuth: createRequireAuth(loadUser),
         dispatchLimiter: limiters.dispatchLimiter ?? passThrough,
         testSendLimiter: limiters.testSendLimiter ?? passThrough,
+        uploadLimiter: limiters.uploadLimiter ?? passThrough,
       },
     });
     return { app, deps, publisher: deps.publisher, watchdog: deps.watchdog, calls };

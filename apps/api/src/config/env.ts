@@ -36,6 +36,13 @@ export const envSchema = z
         "RESEND_WEBHOOK_SECRET must be base64, optionally prefixed with whsec_ (copy it from the Resend dashboard)"
       ),
 
+    /**
+     * "mock" swaps the batch sender for the in-memory MockBatchEmailSender, so
+     * no email leaves the machine. Defaults to mock so a local run can never
+     * mail real recipients; production must set "resend" explicitly.
+     */
+    EMAIL_PROVIDER: z.enum(["resend", "mock"]).default("mock"),
+
     // Signs dashboard bearer tokens. Per-user revocation is users.token_version.
     JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
     JWT_TTL: z.string().min(1).default("8h"),
@@ -68,6 +75,14 @@ export const envSchema = z
   })
   .superRefine((val, ctx) => {
     if (val.NODE_ENV !== "production") return;
+
+    if (val.EMAIL_PROVIDER !== "resend") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["EMAIL_PROVIDER"],
+        message: "EMAIL_PROVIDER must be \"resend\" in production (mock mode sends nothing)",
+      });
+    }
 
     if (!val.APP_BASE_URL) {
       ctx.addIssue({
