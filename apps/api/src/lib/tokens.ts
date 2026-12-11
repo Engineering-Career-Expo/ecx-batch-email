@@ -1,7 +1,10 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { SignJWT, jwtVerify } from "jose";
 import { hash as argonHash, verify as argonVerify } from "@node-rs/argon2";
+import { z } from "zod";
 import { env } from "../config/env.js";
+
+const uuidSchema = z.string().uuid();
 
 const JWT_ALG = "HS256";
 const jwtKey = new TextEncoder().encode(env.JWT_SECRET);
@@ -102,8 +105,25 @@ export function createUnsubscribeToken(claims: UnsubscribeClaims): string {
   return `${payload}.${unsubscribeSignature(payload)}`;
 }
 
+/** Links are a few hundred bytes; anything far longer is not ours. Bounds the HMAC work. */
+export const MAX_UNSUBSCRIBE_TOKEN_LENGTH = 512;
+
+const isUuid = (value: string | undefined): value is string => uuidSchema.safeParse(value).success;
+
+/**
+ * Returns the claims, or null for anything that is not exactly a token this
+ * service minted: wrong shape, bad signature, or ids that are not UUIDs.
+ *
+ * The UUID check runs AFTER the signature, so it never helps a forger, and it
+ * matters even for genuine-looking input: the ids go straight into queries, and
+ * Postgres rejects a malformed uuid literal (22P02) as a 500, not a 400.
+ */
 export function verifyUnsubscribeToken(token: string): UnsubscribeClaims | null {
-  const [payload, signature] = token.split(".");
+  if (token.length > MAX_UNSUBSCRIBE_TOKEN_LENGTH) return null;
+
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [payload, signature] = parts as [string, string];
   if (!payload || !signature) return null;
 
   const expected = Buffer.from(unsubscribeSignature(payload), "utf8");
@@ -115,8 +135,10 @@ export function verifyUnsubscribeToken(token: string): UnsubscribeClaims | null 
   if (expected.length !== received.length) return null;
   if (!timingSafeEqual(expected, received)) return null;
 
-  const [campaignId, recipientId] = Buffer.from(payload, "base64url").toString("utf8").split(":");
-  if (!campaignId || !recipientId) return null;
+  const ids = Buffer.from(payload, "base64url").toString("utf8").split(":");
+  if (ids.length !== 2) return null;
+  const [campaignId, recipientId] = ids;
+  if (!isUuid(campaignId) || !isUuid(recipientId)) return null;
 
   return { campaignId, recipientId };
 }

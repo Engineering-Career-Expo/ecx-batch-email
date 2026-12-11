@@ -1,13 +1,8 @@
 import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
-import {
-  campaignRecipients,
-  suppressionList,
-  suppressionReasonEnum,
-  type WebhookProcessResult,
-} from "../../db/schema.js";
+import { campaignRecipients, type WebhookProcessResult } from "../../db/schema.js";
 import type { RecipientStatus, Transaction } from "./types.js";
-import { sanitizeAndValidateEmail } from "../ingestion/sanitization.js";
+import { insertSuppressions, type SuppressionReason } from "../suppression/suppression.js";
 import type { ResendEvent } from "./resend-event.js";
 
 /**
@@ -38,8 +33,6 @@ import type { ResendEvent } from "./resend-event.js";
  *   - email.failed only applies to PENDING or SENT. It must never overwrite a
  *     delivery or bounce that was already reported.
  */
-
-export type SuppressionReason = (typeof suppressionReasonEnum.enumValues)[number];
 
 type StampColumn = "sentAt" | "deliveredAt" | "bouncedAt" | "complainedAt";
 
@@ -140,14 +133,16 @@ export async function applyEvent(tx: Transaction, event: ResendEvent, svixId: st
 
   const suppression = suppressionFor(event);
   const suppressed = suppression
-    ? await suppress(tx, {
-        addresses: recipient ? [recipient.email] : unmappedAddresses(event),
-        reason: suppression.reason,
-        subtype: suppression.subtype,
-        campaignId: recipient?.campaignId ?? null,
-        recipientId: recipient?.id ?? null,
-        svixId,
-      })
+    ? (
+        await insertSuppressions(tx, {
+          addresses: recipient ? [recipient.email] : unmappedAddresses(event),
+          reason: suppression.reason,
+          bounceSubtype: suppression.subtype,
+          sourceCampaignId: recipient?.campaignId ?? null,
+          sourceRecipientId: recipient?.id ?? null,
+          sourceEventId: svixId,
+        })
+      ).length
     : 0;
 
   const mapped = recipient ? { id: recipient.id, campaignId: recipient.campaignId } : null;
@@ -243,47 +238,4 @@ async function transitionRecipient(
     .returning({ id: campaignRecipients.id });
 
   return updated.length > 0 ? { from: recipient.status, to: rule.to } : null;
-}
-
-interface SuppressInput {
-  addresses: readonly string[];
-  reason: SuppressionReason;
-  subtype: string | null;
-  campaignId: string | null;
-  recipientId: string | null;
-  svixId: string;
-}
-
-/**
- * Inserts one active suppression per address. The conflict target names the
- * partial unique index (email WHERE removed_at IS NULL), so an address that is
- * already actively suppressed is a no-op, while an address whose earlier
- * suppression was lifted is suppressed again.
- */
-async function suppress(tx: Transaction, input: SuppressInput): Promise<number> {
-  const emails = [
-    ...new Set(
-      input.addresses
-        .map((address) => sanitizeAndValidateEmail(address))
-        .filter((r) => r.isValid && r.normalizedEmail)
-        .map((r) => r.normalizedEmail as string)
-    ),
-  ];
-  if (emails.length === 0) return 0;
-
-  const inserted = await tx
-    .insert(suppressionList)
-    .values(
-      emails.map((email) => ({
-        email,
-        reason: input.reason,
-        bounceSubtype: input.subtype,
-        sourceCampaignId: input.campaignId,
-        sourceRecipientId: input.recipientId,
-        sourceEventId: input.svixId,
-      }))
-    )
-    .onConflictDoNothing({ target: suppressionList.email, where: sql`${suppressionList.removedAt} is null` })
-    .returning({ id: suppressionList.id });
-  return inserted.length;
 }

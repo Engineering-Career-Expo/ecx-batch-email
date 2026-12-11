@@ -9,8 +9,10 @@ import type { RecipientData } from "./types.js";
  * UNSUBSCRIBE_TOKEN_SECRET, so importing this pulls in validated env. The
  * renderer stays pure and testable with a stub.
  *
- * The URL points at the public endpoint mounted under /api/v1 (PRD v2 s9.5),
- * which accepts both a GET click and the RFC 8058 one-click POST. The token is
+ * The URL points at the public endpoint mounted under /api/v1 (PRD v2 s9.5,
+ * routes/v1/unsubscribe.ts). A GET click shows a confirmation page and never
+ * writes (link scanners GET every URL); the RFC 8058 one-click POST, or that
+ * page's button, performs the unsubscribe. The token is
  * bound to the campaign AND the recipient, so it cannot be replayed for
  * someone else.
  */
