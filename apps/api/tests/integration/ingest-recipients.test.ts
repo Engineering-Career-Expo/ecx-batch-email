@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { db } from "../../src/db/index.js";
 import {
   campaignRecipients,
   campaigns,
   dispatchChunks,
   suppressionList,
+  uploads,
 } from "../../src/db/schema.js";
 import { getCampaignTelemetryCounts } from "../../src/services/campaigns/telemetry.js";
 import { ingestCampaignRecipients } from "../../src/services/ingestion/ingest-recipients.js";
@@ -131,7 +132,8 @@ describe.skipIf(!available)("ingestCampaignRecipients against real Postgres", ()
         position: campaignRecipients.position,
       })
       .from(campaignRecipients)
-      .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID));
+      .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID))
+      .orderBy(asc(campaignRecipients.position));
 
     expect(recipientRows).toEqual([
       { email: "first@ecx.test", position: 1 },
@@ -268,5 +270,47 @@ describe.skipIf(!available)("ingestCampaignRecipients against real Postgres", ()
     expect(result.rowsInvalid).toBe(60);
     expect(result.rowsDuplicate).toBe(45);
     expect(result.rowIssuesTruncated).toBe(true);
+  });
+
+  it("records failed upload status outside rollback without typing system errors as INVALID_EMAIL", async () => {
+    const csv = ["email,full_name", "fail-check@ecx.test,Fail User"].join("\n");
+
+    const failingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return async () => {
+            throw new Error("simulated tx failure");
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+
+    await expect(
+      ingestCampaignRecipients(
+        {
+          campaignId: CAMPAIGN_ID,
+          filename: "failing-upload.csv",
+          source: Buffer.from(csv, "utf8"),
+        },
+        failingDb,
+      ),
+    ).rejects.toThrow("simulated tx failure");
+
+    const uploadRows = await db
+      .select()
+      .from(uploads)
+      .where(eq(uploads.campaignId, CAMPAIGN_ID));
+
+    const failedUpload = uploadRows.find((u) => u.filename === "failing-upload.csv");
+    expect(failedUpload).toBeTruthy();
+    expect(failedUpload?.status).toBe("FAILED");
+    expect(failedUpload?.rowIssues).toEqual([
+      expect.objectContaining({
+        type: "SYSTEM_ERROR",
+        detail: "simulated tx failure",
+      }),
+    ]);
   });
 });
