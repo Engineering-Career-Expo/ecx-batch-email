@@ -9,7 +9,7 @@ import {
   type RenderChunkContext,
   type TemplateVersion,
 } from "../../../src/services/templates/index.js";
-import { clearRenderCache } from "../../../src/services/templates/renderer.js";
+import { clearRenderCache, normalizeNameWord } from "../../../src/services/templates/renderer.js";
 
 const NOW = new Date("2026-11-23T09:00:00Z");
 
@@ -127,6 +127,50 @@ describe("renderChunk", () => {
 
     expect(item!.html).toContain("Hi Tayo Obembe,");
   });
+
+  it("fixes the casing of a name typed in all capitals or all lower case", () => {
+    const greet = (fullName: string) => renderChunk(simpleVersion, [recipient({ fullName })], context())[0]!;
+
+    expect(greet("ADAEZE OKAFOR").subject).toBe("Hello Adaeze:");
+    expect(greet("ADAEZE OKAFOR").html).toContain("Hi Adaeze Okafor,");
+    expect(greet("adaeze okafor").html).toContain("Hi Adaeze Okafor,");
+    // Word by word: the capitalised word is fixed, the deliberate one is kept.
+    expect(greet("ADAEZE McDonald").html).toContain("Hi Adaeze McDonald,");
+  });
+
+  it("applies the same casing fix to explicit first and last names", () => {
+    const [item] = renderChunk(simpleVersion, [recipient({ firstName: "TAYO", lastName: "obembe" })], context());
+
+    expect(item!.html).toContain("Hi Tayo Obembe,");
+  });
+});
+
+describe("normalizeNameWord", () => {
+  it.each([
+    ["ADAEZE", "Adaeze"],
+    ["adaeze", "Adaeze"],
+    ["O'NEIL", "O'Neil"],
+    ["o’neil", "O’Neil"],
+    ["ADA-EZE", "Ada-Eze"],
+    ["ÒKÉ", "Òké"],
+    ["A", "A"],
+    ["a", "A"],
+    ["J.R.", "J.R."],
+    ["j.r.", "J.R."],
+  ])("fixes a word typed in one case: %s -> %s", (input, expected) => {
+    expect(normalizeNameWord(input)).toBe(expected);
+  });
+
+  it.each(["McDonald", "DeLeon", "Adaeze", "MacLeod", "d'Arcy"])("leaves a mixed-case word as typed: %s", (word) => {
+    expect(normalizeNameWord(word)).toBe(word);
+  });
+
+  it.each(["", "123", "-", "2nd"])("leaves a word with nothing to fix unchanged: %j", (word) => {
+    expect(normalizeNameWord(word)).toBe(word);
+  });
+});
+
+describe("renderChunk (continued)", () => {
 
   it("injects a valid track colour, and falls back to the ECX default for anything else", () => {
     const branded = renderChunk(simpleVersion, [recipient()], context())[0]!.html;
