@@ -43,6 +43,13 @@
       "when": 1795990219837,
       "tag": "0005_rare_morph",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796813157269,
+      "tag": "0006_enable_rls",
+      "breakpoints": true
     }
   ]
 }
