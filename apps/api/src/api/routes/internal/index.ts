@@ -1,5 +1,12 @@
 import { Router } from "express";
+import { env } from "../../../config/env.js";
+import { db } from "../../../db/index.js";
+import { formatSender } from "../../../services/campaigns/test-send.js";
+import { createBatchEmailSender } from "../../../services/email/index.js";
+import type { SendChunkDeps } from "../../../services/queue/send-chunk.js";
 import { qstashVerifyMiddleware } from "../../middlewares/qstash-verify.js";
+import { jobRoute } from "./job-route.js";
+import { createSendChunkHandler } from "./send-chunk.js";
 
 /**
  * Private job webhook targets. The caller is QStash, never a browser.
@@ -12,10 +19,27 @@ import { qstashVerifyMiddleware } from "../../middlewares/qstash-verify.js";
  * signature is the only access control, and the endpoints are deliberately
  * internet-reachable so QStash can call them.
  */
-export const internalJobsRouter: Router = Router();
 
-internalJobsRouter.use(qstashVerifyMiddleware);
+export interface InternalJobsRouterOptions {
+  sendChunk: SendChunkDeps;
+}
 
-// TODO(send-chunk): internalJobsRouter.post("/send-chunk", jobRoute(sendChunkHandler));
-// TODO(chunk-failed): internalJobsRouter.post("/chunk-failed", jobRoute(chunkFailedHandler));
-// TODO(watchdog): internalJobsRouter.post("/watchdog", jobRoute(watchdogHandler));
+export const defaultSendChunkDeps = (): SendChunkDeps => ({
+  db,
+  sender: createBatchEmailSender(),
+  from: formatSender(env.DEFAULT_SENDER_NAME, env.DEFAULT_SENDER_EMAIL),
+  appBaseUrl: env.APP_BASE_URL,
+});
+
+/** Production passes nothing; integration tests inject a fake sender and clock. */
+export function createInternalJobsRouter(options: Partial<InternalJobsRouterOptions> = {}): Router {
+  const router = Router();
+  router.use(qstashVerifyMiddleware);
+
+  router.post("/send-chunk", jobRoute(createSendChunkHandler(options.sendChunk ?? defaultSendChunkDeps())));
+
+  // TODO(chunk-failed): router.post("/chunk-failed", jobRoute(chunkFailedHandler));
+  // TODO(watchdog): router.post("/watchdog", jobRoute(watchdogHandler));
+
+  return router;
+}

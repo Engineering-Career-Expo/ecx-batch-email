@@ -41,6 +41,19 @@ export const RETRY_POLICY = {
   RESEND_MAX_ATTEMPTS: 3,
   RESEND_BACKOFF_MS: [1_000, 3_000, 10_000], // delay before attempt 2, 3, 4
   MAX_BISECT_DEPTH: 8, // safety ceiling for 422 bisection (100 -> 1 needs ~7 splits)
+  /**
+   * Pause before each bisection sub-batch. Bisection calls Resend from inside
+   * one handler, outside QStash flow control, so it paces itself to stay near
+   * Resend's account rate limit instead of provoking a burst of 429s.
+   */
+  BISECT_CALL_SPACING_MS: 500,
+  /**
+   * How long one send-chunk invocation may run before it must be answering
+   * QStash: the HTTP timeout less a margin for the database commit. No Resend
+   * call starts unless it can time out (RESEND_LIMITS.BATCH_TIMEOUT_MS) inside
+   * this budget.
+   */
+  SEND_CHUNK_BUDGET_MS: 55_000,
 } as const;
 
 // Chunk Lease Durations (PostgreSQL concurrency lock)
