@@ -187,7 +187,7 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 - Watchdog reconciles counters against `grouped COUNT(*)` over `campaign_recipients`.
 - **Delivery counters are derived, not stored.** `delivered_count`, `bounced_count`, and `complained_count` are computed at read time via `COUNT(*)` over `campaign_recipients (campaign_id, status)`.
 
-**Deferred columns (documented, not yet in `schema.ts`):** nothing in the API writes these today, so they are left out of the schema for now. Add them in a schema-only PR when the feature that needs them is built.
+**Deferred columns (documented, not yet in `schema.ts`):** nothing in the API writes these today, so they are left out of the schema for now. Add them in a schema-only PR (via Mary) when the feature that needs them is built.
 
 | Field | Type | Constraints | Why it is necessary | Needed when |
 | :--- | :--- | :--- | :--- | :--- |
