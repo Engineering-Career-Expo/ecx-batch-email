@@ -11,7 +11,7 @@ export const suppressionReasonEnum = pgEnum('suppression_reason', ['HARD_BOUNCE'
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
-  email: text('email').notNull().unique(),
+  email: text('email').notNull(),
   fullName: text('full_name').notNull(),
   role: userRoleEnum('role').notNull(),
   trackIds: uuid('track_ids').array().notNull().default([]),
@@ -22,7 +22,9 @@ export const users = pgTable('users', {
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  emailLowerUnique: uniqueIndex('users_email_lower_unique').on(sql`lower(${t.email})`),
+}));
 
 export const tracks = pgTable('tracks', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -34,12 +36,19 @@ export const tracks = pgTable('tracks', {
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  brandPrimaryColorHexCheck: check(
+    'tracks_brand_primary_color_hex_check',
+    sql`${t.brandPrimaryColor} ~ '^#[0-9A-Fa-f]{6}$'`
+  ),
+}));
 
 export const templates = pgTable('templates', {
   id: uuid('id').primaryKey().defaultRandom(),
   trackId: uuid('track_id').references(() => tracks.id, { onDelete: 'set null' }),
+  slug: text('slug').unique(),
   name: text('name').notNull(),
+  description: text('description'),
   subject: text('subject').notNull(),
   mjmlContent: text('mjml_content').notNull(),
   status: templateStatusEnum('status').notNull().default('DRAFT'),
@@ -58,18 +67,24 @@ export const templateVersions = pgTable('template_versions', {
   variablesSchema: jsonb('variables_schema'),
   createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  templateVersionUnique: uniqueIndex('template_versions_template_version_unique').on(t.templateId, t.versionNumber),
+}));
 
 export const campaigns = pgTable('campaigns', {
   id: uuid('id').primaryKey().defaultRandom(),
   trackId: uuid('track_id').references(() => tracks.id, { onDelete: 'set null' }),
   name: text('name').notNull(),
+  fromName: text('from_name'),
+  fromEmail: text('from_email'),
+  replyToEmail: text('reply_to_email'),
   templateVersionId: uuid('template_version_id').references(() => templateVersions.id, { onDelete: 'restrict' }).notNull(),
   status: campaignStatusEnum('status').notNull().default('DRAFT'),
   epoch: integer('epoch').notNull().default(0),
   totalRecipients: integer('total_recipients').notNull().default(0),
   sentCount: integer('sent_count').notNull().default(0),
   failedCount: integer('failed_count').notNull().default(0),
+  lastError: text('last_error'),
   testSentAt: timestamp('test_sent_at', { withTimezone: true }),
   testSentBy: uuid('test_sent_by').references(() => users.id, { onDelete: 'set null' }),
   testTemplateVersionId: uuid('test_template_version_id').references(() => templateVersions.id, { onDelete: 'set null' }),
@@ -80,7 +95,21 @@ export const campaigns = pgTable('campaigns', {
   createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  fromEmailLowerCheck: check(
+    'campaigns_from_email_lower_check',
+    sql`${t.fromEmail} is null or ${t.fromEmail} = lower(${t.fromEmail})`
+  ),
+  replyToEmailLowerCheck: check(
+    'campaigns_reply_to_email_lower_check',
+    sql`${t.replyToEmail} is null or ${t.replyToEmail} = lower(${t.replyToEmail})`
+  ),
+  activeStatusIdx: index('campaigns_active_status_idx')
+    .on(t.status)
+    .where(sql`${t.status} in ('SENDING', 'PAUSED', 'PAUSED_ERROR')`),
+  createdByCreatedAtIdx: index('campaigns_created_by_created_at_idx')
+    .on(t.createdBy, t.createdAt.desc()),
+}));
 
 export const uploads = pgTable('uploads', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -112,16 +141,17 @@ export const campaignRecipients = pgTable('campaign_recipients', {
   bouncedAt: timestamp('bounced_at', { withTimezone: true }),
 
   /**
-   * Resend's bounce.type ('Permanent', 'Transient', 'Undetermined'), or
-   * 'Suppressed' for an email.suppressed event. Only a Permanent bounce
-   * auto-suppresses the address, so the UI needs this to explain why a BOUNCED
-   * recipient was or was not added to the suppression list.
+- Resend's bounce.type ('Permanent', 'Transient', 'Undetermined'), or
+- 'Suppressed' for an email.suppressed event. Only a Permanent bounce
+- auto-suppresses the address, so the UI needs this to explain why a BOUNCED
+- recipient was or was not added to the suppression list.
    */
   bounceType: text('bounce_type'),
 
   complainedAt: timestamp('complained_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
+  campaignPositionUnique: uniqueIndex('campaign_recipients_campaign_position_unique').on(t.campaignId, t.position),
   campaignEmailUnique: uniqueIndex('campaign_recipients_campaign_email_unique').on(t.campaignId, t.email),
 
   // Chunk planning, the "Needs attention" view, and the telemetry counts
@@ -129,19 +159,24 @@ export const campaignRecipients = pgTable('campaign_recipients', {
   campaignStatusIdx: index('campaign_recipients_campaign_status_idx').on(t.campaignId, t.status),
 
   /**
-   * Webhook fallback lookup when an event carries no recipient tags. Without
-   * it every such event scans the whole table. Partial, because every
-   * recipient that has not been sent yet has a NULL message ID.
+- Webhook fallback lookup when an event carries no recipient tags. Without
+- it every such event scans the whole table. Partial, because every
+- recipient that has not been sent yet has a NULL message ID.
    */
   resendMessageIdUnique: uniqueIndex('campaign_recipients_resend_message_id_unique')
     .on(t.resendMessageId)
     .where(sql`${t.resendMessageId} is not null`),
+
+  emailLowerCheck: check(
+    'campaign_recipients_email_lower_check',
+    sql`${t.email} = lower(${t.email})`
+  ),
 }));
 
 /**
- * The unit of work: one QStash message = one chunk of up to 100 recipients =
- * one Resend batch call. This row is the claim/lease, the frozen send set, the
- * recovery record and the durable per-chunk history.
+- The unit of work: one QStash message = one chunk of up to 100 recipients =
+- one Resend batch call. This row is the claim/lease, the frozen send set, the
+- recovery record and the durable per-chunk history.
  */
 export const dispatchChunks = pgTable('dispatch_chunks', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -152,21 +187,21 @@ export const dispatchChunks = pgTable('dispatch_chunks', {
   recipientIds: uuid('recipient_ids').array().notNull(),
 
   /**
-   * Idempotency layer 4. Recipients frozen at the FIRST lease claim, after the
-   * send-time suppression recheck. Every retry re-sends exactly this set, so
-   * the payload never drifts; without it a retry could build a different list
-   * (someone unsubscribed in between) and Resend would treat it as a new email
-   * rather than a duplicate.
+- Idempotency layer 4. Recipients frozen at the FIRST lease claim, after the
+- send-time suppression recheck. Every retry re-sends exactly this set, so
+- the payload never drifts; without it a retry could build a different list
+- (someone unsubscribed in between) and Resend would treat it as a new email
+- rather than a duplicate.
    */
   sendSet: uuid('send_set').array(),
 
   status: chunkStatusEnum('status').notNull().default('PLANNED'),
 
   /**
-   * Incremented on Resume. Part of the QStash deduplication ID
-   * (chunk_{id}_e{epoch}), so re-publishing HELD chunks is not swallowed as a
-   * duplicate. Without it, Resume publishes IDs QStash has already seen, the
-   * messages are dropped, and the campaign silently never finishes.
+- Incremented on Resume. Part of the QStash deduplication ID
+- (chunk_{id}_e{epoch}), so re-publishing HELD chunks is not swallowed as a
+- duplicate. Without it, Resume publishes IDs QStash has already seen, the
+- messages are dropped, and the campaign silently never finishes.
    */
   epoch: integer('epoch').notNull().default(0),
 
@@ -181,9 +216,9 @@ export const dispatchChunks = pgTable('dispatch_chunks', {
   qstashMessageId: text('qstash_message_id'),
 
   /**
-   * Idempotency layer 3: ecx/{campaignId}/chunk-{chunkId}, the Resend
-   * Idempotency-Key. Stable across every attempt and epoch, and STORED rather
-   * than recomputed so it can never be derived differently twice.
+- Idempotency layer 3: ecx/{campaignId}/chunk-{chunkId}, the Resend
+- Idempotency-Key. Stable across every attempt and epoch, and STORED rather
+- than recomputed so it can never be derived differently twice.
    */
   idempotencyKey: text('idempotency_key').notNull().unique(),
 
@@ -196,16 +231,16 @@ export const dispatchChunks = pgTable('dispatch_chunks', {
   lastProviderStatus: integer('last_provider_status'),
 
   /**
-   * The most recent 10 attempts: {n, at, outcome, provider_status,
-   * returned_status, duration_ms, bisect_depth, error}. QStash logs expire
-   * quickly, so this is the durable answer to "what happened to chunk 7?".
+- The most recent 10 attempts: {n, at, outcome, provider_status,
+- returned_status, duration_ms, bisect_depth, error}. QStash logs expire
+- quickly, so this is the durable answer to "what happened to chunk 7?".
    */
   attemptLog: jsonb('attempt_log').notNull().default(sql`'[]'::jsonb`),
 
   /**
-   * Start of the ambiguity window. Resend's idempotency key expires after 24h,
-   * so a chunk still unresolved past that must become NEEDS_REVIEW instead of
-   * being retried into a possible duplicate send.
+- Start of the ambiguity window. Resend's idempotency key expires after 24h,
+- so a chunk still unresolved past that must become NEEDS_REVIEW instead of
+- being retried into a possible duplicate send.
    */
   firstAttemptAt: timestamp('first_attempt_at', { withTimezone: true }),
 
@@ -234,11 +269,11 @@ export const dispatchChunks = pgTable('dispatch_chunks', {
 }));
 
 /**
- * Global do-not-email list, checked at upload time and again at send time.
+- Global do-not-email list, checked at upload time and again at send time.
  *
- * Removal is SOFT. Lifting a suppression re-enables mail to someone who
- * bounced, complained or opted out, so the evidence that they were once
- * suppressed - and who lifted it - has to survive the removal.
+- Removal is SOFT. Lifting a suppression re-enables mail to someone who
+- bounced, complained or opted out, so the evidence that they were once
+- suppressed - and who lifted it - has to survive the removal.
  */
 export const suppressionList = pgTable('suppression_list', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -255,9 +290,9 @@ export const suppressionList = pgTable('suppression_list', {
   sourceCampaignId: uuid('source_campaign_id').references(() => campaigns.id, { onDelete: 'set null' }),
 
   /**
-   * The recipient that bounced or complained. Deliberately NOT a foreign key:
-   * suppressions are kept permanently, recipient rows are purged with their
-   * campaign, and the trace must survive the purge.
+- The recipient that bounced or complained. Deliberately NOT a foreign key:
+- suppressions are kept permanently, recipient rows are purged with their
+- campaign, and the trace must survive the purge.
    */
   sourceRecipientId: uuid('source_recipient_id'),
 
@@ -269,8 +304,8 @@ export const suppressionList = pgTable('suppression_list', {
   createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
 
   /**
-   * Soft removal instead of DELETE. Every upload-time and send-time check must
-   * filter `removed_at IS NULL`.
+- Soft removal instead of DELETE. Every upload-time and send-time check must
+- filter `removed_at IS NULL`.
    */
   removedAt: timestamp('removed_at', { withTimezone: true }),
 
@@ -280,42 +315,47 @@ export const suppressionList = pgTable('suppression_list', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   /**
-   * PARTIAL unique index, not a plain UNIQUE(email).
+- PARTIAL unique index, not a plain UNIQUE(email).
    *
-   * With soft removal a removed row keeps occupying the address, so a plain
-   * unique constraint means the next hard bounce to that address fails with a
-   * unique violation and it can never be suppressed again. Scoping uniqueness
-   * to live rows preserves one-row-per-active-address while allowing history.
+- With soft removal a removed row keeps occupying the address, so a plain
+- unique constraint means the next hard bounce to that address fails with a
+- unique violation and it can never be suppressed again. Scoping uniqueness
+- to live rows preserves one-row-per-active-address while allowing history.
    *
-   * Webhook inserts must name this predicate in their conflict target:
-   *   ON CONFLICT (email) WHERE removed_at IS NULL DO NOTHING
+- Webhook inserts must name this predicate in their conflict target:
+-   ON CONFLICT (email) WHERE removed_at IS NULL DO NOTHING
    */
   activeEmailUnique: uniqueIndex('suppression_list_email_active_unique')
     .on(t.email)
     .where(sql`${t.removedAt} is null`),
+
+  emailLowerCheck: check(
+    'suppression_list_email_lower_check',
+    sql`${t.email} = lower(${t.email})`
+  ),
 }));
 
 /**
- * How the webhook receiver resolved an event. Stored per event so support and
- * the out-of-order tests can see why an event did or did not change state.
+- How the webhook receiver resolved an event. Stored per event so support and
+- the out-of-order tests can see why an event did or did not change state.
  *
- *   APPLIED        a recipient transition or a suppression took effect
- *   IGNORED_STALE  mapped, but the transition was not forward (out-of-order)
- *   IGNORED        a test send, or an event type this service does not act on
- *   UNMAPPED       no campaign recipient matches the event
- *   ERROR          the signed payload did not match the expected envelope
+-   APPLIED        a recipient transition or a suppression took effect
+-   IGNORED_STALE  mapped, but the transition was not forward (out-of-order)
+-   IGNORED        a test send, or an event type this service does not act on
+-   UNMAPPED       no campaign recipient matches the event
+-   ERROR          the signed payload did not match the expected envelope
  */
 export const webhookProcessResults = ['APPLIED', 'IGNORED_STALE', 'IGNORED', 'UNMAPPED', 'ERROR'] as const;
 export type WebhookProcessResult = (typeof webhookProcessResults)[number];
 
 /**
- * Ledger that makes webhook processing idempotent. Resend (via Svix) delivers
- * at least once and out of order; inserting an already-seen event_id is a
- * no-op, so a redelivery can never double-apply a transition.
+- Ledger that makes webhook processing idempotent. Resend (via Svix) delivers
+- at least once and out of order; inserting an already-seen event_id is a
+- no-op, so a redelivery can never double-apply a transition.
  *
- * event_id holds the svix-id. campaign_id and recipient_id are deliberately
- * not foreign keys, so a late event is still recorded after its campaign has
- * been purged.
+- event_id holds the svix-id. campaign_id and recipient_id are deliberately
+- not foreign keys, so a late event is still recorded after its campaign has
+- been purged.
  */
 export const webhookEvents = pgTable('webhook_events', {
   id: uuid('id').primaryKey().defaultRandom(),
