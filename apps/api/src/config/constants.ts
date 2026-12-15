@@ -66,6 +66,25 @@ export const LEASE_CONFIG = {
   WATCHDOG_DELAY_SECONDS: 60,
 } as const;
 
+// Watchdog recovery thresholds (DISPATCH_FLOW s4 "24-Hour Ambiguity Window", s7).
+export const WATCHDOG_CONFIG = {
+  /**
+   * A QUEUED or RETRY chunk untouched this long has lost its QStash message:
+   * QStash's own retries (RETRY_COUNT x HTTP_TIMEOUT_SECONDS plus backoff) are
+   * over in under 5 minutes. Kept well above that so a chunk merely waiting in
+   * the flow-control backlog is not republished. Republishing too early is
+   * still safe (lease + Resend key), only wasteful.
+   */
+  STALE_CHUNK_SECONDS: 900,
+  /**
+   * Resend keeps an idempotency key for 24 hours. A chunk still unresolved this
+   * long after its first attempt goes to NEEDS_REVIEW instead of being retried.
+   * An hour early, the same margin retry-failed uses (RETRY_WINDOW_HOURS), so a
+   * redelivery already in flight cannot reach Resend after the key is gone.
+   */
+  AMBIGUITY_WINDOW_HOURS: 23,
+} as const;
+
 // ---------------------------------------------------------------------------
 // HTTP responses the internal job handlers return TO QStash.
 // Source of truth: docs/DISPATCH_FLOW.md section 3 step 10, and PRD v2 section 3.3.

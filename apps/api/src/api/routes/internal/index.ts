@@ -1,12 +1,16 @@
 import { Router } from "express";
 import { env } from "../../../config/env.js";
 import { db } from "../../../db/index.js";
+import { qstashChunkPublisher, sdkQStashApi } from "../../../services/campaigns/adapters/qstash.js";
 import { formatSender } from "../../../services/campaigns/test-send.js";
 import { createBatchEmailSender } from "../../../services/email/index.js";
 import type { SendChunkDeps } from "../../../services/queue/send-chunk.js";
+import type { WatchdogDeps } from "../../../services/queue/watchdog.js";
+import { qstashWatchdogQueue } from "../../../services/queue/watchdog-qstash.js";
 import { qstashVerifyMiddleware } from "../../middlewares/qstash-verify.js";
 import { jobRoute } from "./job-route.js";
 import { createSendChunkHandler } from "./send-chunk.js";
+import { createWatchdogHandler } from "./watchdog.js";
 
 /**
  * Private job webhook targets. The caller is QStash, never a browser.
@@ -22,6 +26,7 @@ import { createSendChunkHandler } from "./send-chunk.js";
 
 export interface InternalJobsRouterOptions {
   sendChunk: SendChunkDeps;
+  watchdog: WatchdogDeps;
 }
 
 export const defaultSendChunkDeps = (): SendChunkDeps => ({
@@ -31,6 +36,11 @@ export const defaultSendChunkDeps = (): SendChunkDeps => ({
   appBaseUrl: env.APP_BASE_URL,
 });
 
+export const defaultWatchdogDeps = (): WatchdogDeps => {
+  const api = sdkQStashApi();
+  return { db, publisher: qstashChunkPublisher(api), queue: qstashWatchdogQueue(api) };
+};
+
 /** Production passes nothing; integration tests inject a fake sender and clock. */
 export function createInternalJobsRouter(options: Partial<InternalJobsRouterOptions> = {}): Router {
   const router = Router();
@@ -39,7 +49,7 @@ export function createInternalJobsRouter(options: Partial<InternalJobsRouterOpti
   router.post("/send-chunk", jobRoute(createSendChunkHandler(options.sendChunk ?? defaultSendChunkDeps())));
 
   // TODO(chunk-failed): router.post("/chunk-failed", jobRoute(chunkFailedHandler));
-  // TODO(watchdog): router.post("/watchdog", jobRoute(watchdogHandler));
+  router.post("/watchdog", jobRoute(createWatchdogHandler(options.watchdog ?? defaultWatchdogDeps())));
 
   return router;
 }
