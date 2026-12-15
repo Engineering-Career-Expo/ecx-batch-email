@@ -502,6 +502,8 @@ To enable parallel development without blocking, team members must adhere to the
   - **`blockers`** is empty when dispatch would go ahead, and otherwise lists every reason it would be refused, in the order dispatch checks them. `code`, `message` and `details` are exactly what `POST /dispatch` returns in a 409 (`error.message`, and `error.details.reason` = `code`), so one handler covers both: `INVALID_STATUS`, `ALREADY_DISPATCHED`, `RELEASE_GATE`, `SENDER_DOMAIN_NOT_ALLOWED`, `TEST_SEND_REQUIRED`, `NO_RECIPIENTS`, `NO_SENDABLE_RECIPIENTS`.
   - **`suppressedCount`** counts pending recipients on the active suppression list; dispatch drops them when it plans chunks. **`chunkCount`** and **`estimatedSeconds`** cover the remaining `sendableRecipients`.
   - **`retryDispatch`** is `true` for a `SENDING` campaign whose publish failed part-way. `POST /dispatch` then republishes the leftover chunks ("Retry dispatch") instead of refusing, so `blockers` is empty.
+* **Track Picker:**
+  `GET /api/v1/tracks` lists the active tracks the user can put a campaign on, sorted by name: `{ "items": [{ "id": "uuid", "name": "Software Engineering", "slug": "software-engineering", "brandPrimaryColor": "#1A73E8" }] }`. ADMIN and CHAIRPERSON get every active track; a TRACK_LEAD gets only their assigned tracks (an empty list if they have none). It takes no query parameters. ADMIN and CHAIRPERSON may also leave `trackId` out of `POST /campaigns` to create an untracked campaign, so their picker should offer a "No track" option.
 
 ---
 

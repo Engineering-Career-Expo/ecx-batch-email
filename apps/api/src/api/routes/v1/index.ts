@@ -12,6 +12,7 @@ import { createAuthRouter } from "./auth.js";
 import { createCampaignsRouter } from "./campaigns.js";
 import { createSuppressionRouter } from "./suppression.js";
 import { createTemplatesRouter } from "./templates.js";
+import { createTracksRouter } from "./tracks.js";
 import { createUnsubscribeRouter } from "./unsubscribe.js";
 import type { V1RouterOptions } from "./types.js";
 
@@ -39,5 +40,6 @@ export function createV1Router(overrides: Partial<V1RouterOptions> = {}): Router
   router.use("/campaigns", createCampaignsRouter(options));
   router.use("/suppression", createSuppressionRouter(options));
   router.use("/templates", createTemplatesRouter(options));
+  router.use("/tracks", createTracksRouter(options));
   return router;
 }
