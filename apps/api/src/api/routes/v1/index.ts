@@ -11,6 +11,7 @@ import { createDefaultControlDeps } from "../../../services/campaigns/default-de
 import { createAuthRouter } from "./auth.js";
 import { createCampaignsRouter } from "./campaigns.js";
 import { createSuppressionRouter } from "./suppression.js";
+import { createTemplatesRouter } from "./templates.js";
 import { createUnsubscribeRouter } from "./unsubscribe.js";
 import type { V1RouterOptions } from "./types.js";
 
@@ -37,5 +38,6 @@ export function createV1Router(overrides: Partial<V1RouterOptions> = {}): Router
   router.use(ROUTES.UNSUBSCRIBE, createUnsubscribeRouter({ db: options.deps.db }));
   router.use("/campaigns", createCampaignsRouter(options));
   router.use("/suppression", createSuppressionRouter(options));
+  router.use("/templates", createTemplatesRouter(options));
   return router;
 }

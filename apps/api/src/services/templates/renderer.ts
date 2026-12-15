@@ -72,12 +72,31 @@ const safeLogoUrl = (url: string | null | undefined): string =>
 /** A subject is a header: a CR/LF from merge data must not start a new one. */
 const singleLine = (text: string): string => text.replace(/[\r\n]+/g, " ").replace(/\s{2,}/g, " ").trim();
 
+/**
+ * Fixes the casing of one word of a name typed in a single case: "ADAEZE" and
+ * "adaeze" both become "Adaeze", and each part after a hyphen, apostrophe or
+ * full stop is capitalised too ("O'NEIL" -> "O'Neil", "ada-eze" -> "Ada-Eze",
+ * "j.r." -> "J.R.").
+ *
+ * A word in mixed case is left exactly as typed: "McDonald" and "DeLeon" are
+ * deliberate, and guessing would break them.
+ */
+export function normalizeNameWord(word: string): string {
+  const hasUpper = /\p{Lu}/u.test(word);
+  const hasLower = /\p{Ll}/u.test(word);
+  if (hasUpper === hasLower) return word; // mixed case, or no cased letters at all
+  return word.toLowerCase().replace(/(^|[-'’.])(\p{L})/gu, (_m, sep: string, ch: string) => sep + ch.toUpperCase());
+}
+
+const normalizeName = (name: string): string =>
+  name.trim().replace(/\s+/g, " ").split(" ").map(normalizeNameWord).join(" ");
+
 function splitName(recipient: RecipientData): { first: string; last: string; full: string } {
-  const first = recipient.firstName?.trim() ?? "";
-  const last = recipient.lastName?.trim() ?? "";
+  const first = normalizeName(recipient.firstName ?? "");
+  const last = normalizeName(recipient.lastName ?? "");
   if (first || last) return { first, last, full: [first, last].filter(Boolean).join(" ") };
 
-  const full = recipient.fullName?.trim().replace(/\s+/g, " ") ?? "";
+  const full = normalizeName(recipient.fullName ?? "");
   const [head = "", ...rest] = full.split(" ");
   return { first: head, last: rest.join(" "), full };
 }
