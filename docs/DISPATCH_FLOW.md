@@ -343,6 +343,8 @@ If Resend account limits are compromised or an organization-wide incident occurs
 2. QStash immediately halts delivery across **all active campaigns** without discarding queued messages.
 3. Resuming the flow control key continues delivery seamlessly.
 
+The same operation from the repo, using the QStash credentials in `apps/api/.env`: `npm --prefix apps/api run queue:kill-switch -- pause|resume|status`. Campaign statuses do not change; chunks already inside send-chunk finish.
+
 ---
 
 ## 7. Self-Rescheduling Watchdog & Stuck-Chunk Recovery
@@ -371,7 +373,10 @@ flowchart LR
   3. `SENDING` chunks with an expired lease → `RETRY`, and `QUEUED` / `RETRY` chunks untouched for 15 minutes (message lost) are re-published with deduplication ID `chunk_{chunkId}_e{epoch}_a{attempt_count}`, so QStash does not drop them as the original.
   4. `PLANNED` chunks are published through the same path as dispatch.
   5. Under the campaign row lock, `sent_count` / `failed_count` are recomputed from recipient statuses; if no chunk is `PLANNED`, `QUEUED`, `SENDING`, `RETRY` or `HELD`, the campaign becomes `COMPLETED`, or `COMPLETED_WITH_ERRORS` when any chunk is `FAILED` / `NEEDS_REVIEW` or any recipient `FAILED`.
-- **Safety Net Schedule:** A single low-frequency QStash Schedule (hourly) runs system-wide to revive any campaign whose watchdog message was lost.
+- **Safety Net Schedule:** A single QStash Schedule (`0 * * * *` UTC, schedule ID `ecx-watchdog-sweep`, created or updated by `npm --prefix apps/api run queue:schedules`) calls `/internal/jobs/watchdog-sweep` hourly to revive any campaign whose watchdog chain was lost (`services/queue/watchdog-sweep.ts`).
+  - **Heartbeat:** every watchdog run first writes `{epoch, run, at}` to Upstash Redis under `ecx:wd:{campaignId}` (kept 48h). Best effort: a Redis failure never stops a run.
+  - **Sweep rule:** for each `SENDING` campaign, a beat at the current epoch less than 5 minutes old means the chain is alive. Otherwise the sweep re-arms the run the chain would have armed next: `run + 1` for a stale beat, run 0 when there is no beat or it is from an older epoch. Because that is the same dedup ID the chain itself would publish, a chain that was only slow is collapsed by QStash rather than duplicated.
+  - A failed re-arm answers 503 so QStash retries the sweep; campaigns already re-armed dedup on the retry. If Redis cannot be read, every chain is treated as lost.
 
 ---
 

@@ -6,6 +6,7 @@ import { committed, providerUnavailable, type JobOutcome } from "../../lib/job-o
 import type { ChunkPublisher, Database, PublishedChunk } from "../campaigns/ports.js";
 import { publishPlannedChunks } from "../campaigns/publish-planned.js";
 import type { CampaignStatus, ChunkStatus } from "../campaigns/queries.js";
+import type { WatchdogHeartbeat } from "./heartbeat.js";
 
 /**
  * POST /internal/jobs/watchdog: one run of a campaign's self-rescheduling
@@ -65,6 +66,13 @@ export interface WatchdogDeps {
   /** For PLANNED chunks, through the shared publishPlannedChunks path. */
   publisher: ChunkPublisher;
   queue: WatchdogQueue;
+  /**
+   * Liveness record for the hourly sweep (./watchdog-sweep.ts). Optional so a
+   * caller that does not care (most tests) need not supply one.
+   */
+  heartbeat?: WatchdogHeartbeat;
+  /** Epoch ms, for the heartbeat. Injected for tests. */
+  now?: () => number;
 }
 
 /** Chunk states that still have work ahead of them. None left means the campaign is finished. */
@@ -112,6 +120,17 @@ export async function runWatchdog(input: WatchdogInput, deps: WatchdogDeps, log:
     // Paused: resume arms a new chain. Cancelled / completed: nothing left to watch.
     log.info({ status: campaign.status }, "watchdog: campaign is not SENDING; stopping");
     return committed({ stopped: "NOT_SENDING", status: campaign.status });
+  }
+
+  // Beat before the work, so a run that is slow or fails part-way still
+  // counts as a live chain. Best effort: a Redis outage must not stop recovery;
+  // the worst case is the sweep re-arming a run QStash then dedups.
+  if (deps.heartbeat) {
+    try {
+      await deps.heartbeat.beat(campaignId, { epoch, run: input.run, at: (deps.now ?? Date.now)() });
+    } catch (err) {
+      log.warn({ err }, "watchdog: heartbeat write failed; continuing");
+    }
   }
 
   const summary: WatchdogSummary = { escalated: 0, replanned: 0, leasesRecovered: 0, republished: 0, published: 0 };

@@ -6,13 +6,16 @@ import { formatSender } from "../../../services/campaigns/test-send.js";
 import { createBatchEmailSender } from "../../../services/email/index.js";
 import type { ChunkFailedDeps } from "../../../services/queue/chunk-failed.js";
 import type { SendChunkDeps } from "../../../services/queue/send-chunk.js";
+import { defaultWatchdogHeartbeat } from "../../../services/queue/heartbeat.js";
 import type { WatchdogDeps } from "../../../services/queue/watchdog.js";
+import type { WatchdogSweepDeps } from "../../../services/queue/watchdog-sweep.js";
 import { qstashWatchdogQueue } from "../../../services/queue/watchdog-qstash.js";
 import { qstashVerifyMiddleware } from "../../middlewares/qstash-verify.js";
 import { createChunkFailedHandler } from "./chunk-failed.js";
 import { jobRoute } from "./job-route.js";
 import { createSendChunkHandler } from "./send-chunk.js";
 import { createWatchdogHandler } from "./watchdog.js";
+import { createWatchdogSweepHandler } from "./watchdog-sweep.js";
 
 /**
  * Private job webhook targets. The caller is QStash, never a browser.
@@ -30,6 +33,7 @@ export interface InternalJobsRouterOptions {
   sendChunk: SendChunkDeps;
   chunkFailed: ChunkFailedDeps;
   watchdog: WatchdogDeps;
+  watchdogSweep: WatchdogSweepDeps;
 }
 
 export const defaultSendChunkDeps = (): SendChunkDeps => ({
@@ -41,8 +45,19 @@ export const defaultSendChunkDeps = (): SendChunkDeps => ({
 
 export const defaultWatchdogDeps = (): WatchdogDeps => {
   const api = sdkQStashApi();
-  return { db, publisher: qstashChunkPublisher(api), queue: qstashWatchdogQueue(api) };
+  return {
+    db,
+    publisher: qstashChunkPublisher(api),
+    queue: qstashWatchdogQueue(api),
+    heartbeat: defaultWatchdogHeartbeat(),
+  };
 };
+
+export const defaultWatchdogSweepDeps = (): WatchdogSweepDeps => ({
+  db,
+  heartbeat: defaultWatchdogHeartbeat(),
+  queue: qstashWatchdogQueue(sdkQStashApi()),
+});
 
 /** Production passes nothing; integration tests inject a fake sender and clock. */
 export function createInternalJobsRouter(options: Partial<InternalJobsRouterOptions> = {}): Router {
@@ -53,6 +68,10 @@ export function createInternalJobsRouter(options: Partial<InternalJobsRouterOpti
 
   router.post("/chunk-failed", jobRoute(createChunkFailedHandler(options.chunkFailed ?? { db })));
   router.post("/watchdog", jobRoute(createWatchdogHandler(options.watchdog ?? defaultWatchdogDeps())));
+  router.post(
+    "/watchdog-sweep",
+    jobRoute(createWatchdogSweepHandler(options.watchdogSweep ?? defaultWatchdogSweepDeps()))
+  );
 
   return router;
 }

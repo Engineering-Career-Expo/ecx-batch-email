@@ -83,6 +83,21 @@ export const WATCHDOG_CONFIG = {
    * redelivery already in flight cannot reach Resend after the key is gone.
    */
   AMBIGUITY_WINDOW_HOURS: 23,
+  /**
+   * Each watchdog run records a heartbeat {epoch, run, at} in Redis. The
+   * hourly sweep treats a SENDING campaign whose last beat is older than this
+   * as having lost its chain. A healthy chain beats every ~60-120s (delay +
+   * run time), so 5 minutes leaves room for a run QStash is retrying. A false
+   * positive is harmless: the sweep re-arms the run the chain would arm next,
+   * and QStash collapses the two by dedup ID.
+   */
+  HEARTBEAT_STALE_SECONDS: 300,
+  /** How long a beat is kept: longer than any campaign can stay SENDING (the 23h window plus margin). */
+  HEARTBEAT_TTL_SECONDS: 172_800,
+  /** The hourly safety-net schedule (DISPATCH_FLOW s7). */
+  SWEEP_CRON: "0 * * * *",
+  /** Stable QStash schedule ID, so creating the schedule again updates it instead of adding a second. */
+  SWEEP_SCHEDULE_ID: "ecx-watchdog-sweep",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -151,5 +166,6 @@ export const ROUTES = {
     SEND_CHUNK: "/internal/jobs/send-chunk",
     CHUNK_FAILED: "/internal/jobs/chunk-failed",
     WATCHDOG: "/internal/jobs/watchdog",
+    WATCHDOG_SWEEP: "/internal/jobs/watchdog-sweep",
   },
 } as const;

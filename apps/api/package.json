@@ -20,7 +20,9 @@
     "smoke": "tsx scripts/smoke.ts",
     "user:create": "tsx scripts/create-user.ts",
     "preview:templates": "tsx scripts/preview-templates.ts",
-    "templates:seed": "tsx scripts/seed-templates.ts"
+    "templates:seed": "tsx scripts/seed-templates.ts",
+    "queue:schedules": "tsx scripts/qstash-schedules.ts",
+    "queue:kill-switch": "tsx scripts/kill-switch.ts"
   },
   "dependencies": {
     "@node-rs/argon2": "^2.2.2",
