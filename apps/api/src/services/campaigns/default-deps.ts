@@ -1,7 +1,7 @@
 import { env } from "../../config/env.js";
 import { db } from "../../db/index.js";
 import { createQStashAdapters } from "./adapters/qstash.js";
-import { resendTestEmailSender } from "./adapters/resend.js";
+import { createTestEmailSender } from "../email/test-sender.js";
 import { controlConfig } from "./control-config.js";
 import { systemClock, type ControlDeps, type ControlSettings } from "./ports.js";
 
@@ -30,7 +30,7 @@ export function createDefaultControlDeps(): ControlDeps {
     publisher: queue.publisher,
     canceller: queue.canceller,
     watchdog: queue.watchdog,
-    testSender: resendTestEmailSender(), // stand-in: services/email (Divine)
+    testSender: createTestEmailSender(), // services/email: Resend or mock, by EMAIL_PROVIDER
     clock: systemClock,
   };
 }

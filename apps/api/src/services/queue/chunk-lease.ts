@@ -1,5 +1,5 @@
-import { and, eq, inArray, lt, or, sql } from "drizzle-orm";
-import { LEASE_CONFIG } from "../../config/constants.js";
+import { and, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { LEASE_CONFIG, WATCHDOG_CONFIG } from "../../config/constants.js";
 import { dispatchChunks } from "../../db/schema.js";
 import type { Queryable } from "../campaigns/ports.js";
 
@@ -12,6 +12,28 @@ import type { Queryable } from "../campaigns/ports.js";
 const CLAIMABLE = ["QUEUED", "RETRY"] as const;
 
 const LEASE_INTERVAL = sql.raw(`interval '${LEASE_CONFIG.CHUNK_LEASE_DURATION_SECONDS} seconds'`);
+
+/**
+ * The ambiguity window (DISPATCH_FLOW s4): Resend keeps an idempotency key for
+ * 24 hours, so a chunk first attempted longer ago than this must never reach
+ * Resend again. Shared by the lease claim and the watchdog.
+ */
+export const AMBIGUITY_INTERVAL = sql.raw(`interval '${WATCHDOG_CONFIG.AMBIGUITY_WINDOW_HOURS} hours'`);
+
+export const AMBIGUITY_WINDOW_MESSAGE =
+  `Unresolved ${WATCHDOG_CONFIG.AMBIGUITY_WINDOW_HOURS}h after its first attempt. Resend's idempotency key ` +
+  `expires at 24h, so it is not retried automatically: reconcile against Resend logs (tags campaign_id, chunk_id).`;
+
+/** First attempted inside the window, or never attempted at all. */
+const insideWindow = () =>
+  or(isNull(dispatchChunks.firstAttemptAt), gt(dispatchChunks.firstAttemptAt, sql`now() - ${AMBIGUITY_INTERVAL}`));
+
+/** States a delivery may claim: unstarted, or SENDING whose handler is gone. */
+const claimableState = () =>
+  or(
+    inArray(dispatchChunks.status, [...CLAIMABLE]),
+    and(eq(dispatchChunks.status, "SENDING"), lt(dispatchChunks.leaseUntil, sql`now()`))
+  );
 
 export interface ClaimedChunk {
   id: string;
@@ -48,10 +70,11 @@ export async function claimChunkLease(q: Queryable, chunkId: string): Promise<Cl
     .where(
       and(
         eq(dispatchChunks.id, chunkId),
-        or(
-          inArray(dispatchChunks.status, [...CLAIMABLE]),
-          and(eq(dispatchChunks.status, "SENDING"), lt(dispatchChunks.leaseUntil, sql`now()`))
-        )
+        claimableState(),
+        // Past the window a retry could send twice: Resend no longer
+        // recognises the key. Refused here, atomically with the claim, so no
+        // path (a late QStash retry, a resume, a dead watchdog) can get past it.
+        insideWindow()
       )
     )
     .returning({
@@ -70,6 +93,32 @@ export async function claimChunkLease(q: Queryable, chunkId: string): Promise<Cl
     firstAttemptAt: row.firstAttemptAt!,
     attemptLog: asAttemptLog(row.attemptLog),
   };
+}
+
+/**
+ * After a refused claim: moves the chunk to NEEDS_REVIEW if the refusal was
+ * the ambiguity window, and says whether it did. A chunk inside a live lease
+ * is left to its holder, whose commit records what Resend accepted.
+ */
+export async function escalatePastWindow(q: Queryable, chunkId: string): Promise<boolean> {
+  const rows = await q
+    .update(dispatchChunks)
+    .set({
+      status: "NEEDS_REVIEW",
+      leaseUntil: null,
+      nextAttemptAt: null,
+      lastError: sql`${AMBIGUITY_WINDOW_MESSAGE} || coalesce(' Last error: ' || ${dispatchChunks.lastError}, '')`,
+      updatedAt: sql`now()`,
+    })
+    .where(
+      and(
+        eq(dispatchChunks.id, chunkId),
+        claimableState(),
+        lt(dispatchChunks.firstAttemptAt, sql`now() - ${AMBIGUITY_INTERVAL}`)
+      )
+    )
+    .returning({ id: dispatchChunks.id });
+  return rows.length > 0;
 }
 
 /**

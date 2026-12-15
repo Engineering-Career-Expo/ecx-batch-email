@@ -6,6 +6,7 @@ import { committed, providerUnavailable, type JobOutcome } from "../../lib/job-o
 import type { ChunkPublisher, Database, PublishedChunk } from "../campaigns/ports.js";
 import { publishPlannedChunks } from "../campaigns/publish-planned.js";
 import type { CampaignStatus, ChunkStatus } from "../campaigns/queries.js";
+import { AMBIGUITY_INTERVAL, AMBIGUITY_WINDOW_MESSAGE } from "./chunk-lease.js";
 import type { WatchdogHeartbeat } from "./heartbeat.js";
 
 /**
@@ -86,7 +87,6 @@ const ACCEPTED_RECIPIENTS = sql.raw(`('SENT', 'DELIVERED', 'BOUNCED', 'COMPLAINE
 const REPUBLISH_PAGE_SIZE = 100;
 
 const STALE_INTERVAL = sql.raw(`interval '${WATCHDOG_CONFIG.STALE_CHUNK_SECONDS} seconds'`);
-const AMBIGUITY_INTERVAL = sql.raw(`interval '${WATCHDOG_CONFIG.AMBIGUITY_WINDOW_HOURS} hours'`);
 
 export interface WatchdogSummary {
   escalated: number;
@@ -216,10 +216,7 @@ export async function runWatchdog(input: WatchdogInput, deps: WatchdogDeps, log:
  * mid-send and its commit records what Resend accepted.
  */
 async function escalateAmbiguousChunks(db: Database, campaignId: string): Promise<string[]> {
-  const message =
-    `Unresolved ${WATCHDOG_CONFIG.AMBIGUITY_WINDOW_HOURS}h after its first attempt. Resend's idempotency key ` +
-    `expires at 24h, so it is not retried automatically: reconcile against Resend logs (tags campaign_id, chunk_id).`;
-
+  const message = AMBIGUITY_WINDOW_MESSAGE;
   const rows = await db.execute<{ id: string }>(sql`
     update dispatch_chunks
     set status = 'NEEDS_REVIEW',
