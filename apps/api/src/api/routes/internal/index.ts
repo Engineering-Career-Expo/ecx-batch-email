@@ -4,10 +4,12 @@ import { db } from "../../../db/index.js";
 import { qstashChunkPublisher, sdkQStashApi } from "../../../services/campaigns/adapters/qstash.js";
 import { formatSender } from "../../../services/campaigns/test-send.js";
 import { createBatchEmailSender } from "../../../services/email/index.js";
+import type { ChunkFailedDeps } from "../../../services/queue/chunk-failed.js";
 import type { SendChunkDeps } from "../../../services/queue/send-chunk.js";
 import type { WatchdogDeps } from "../../../services/queue/watchdog.js";
 import { qstashWatchdogQueue } from "../../../services/queue/watchdog-qstash.js";
 import { qstashVerifyMiddleware } from "../../middlewares/qstash-verify.js";
+import { createChunkFailedHandler } from "./chunk-failed.js";
 import { jobRoute } from "./job-route.js";
 import { createSendChunkHandler } from "./send-chunk.js";
 import { createWatchdogHandler } from "./watchdog.js";
@@ -26,6 +28,7 @@ import { createWatchdogHandler } from "./watchdog.js";
 
 export interface InternalJobsRouterOptions {
   sendChunk: SendChunkDeps;
+  chunkFailed: ChunkFailedDeps;
   watchdog: WatchdogDeps;
 }
 
@@ -48,7 +51,7 @@ export function createInternalJobsRouter(options: Partial<InternalJobsRouterOpti
 
   router.post("/send-chunk", jobRoute(createSendChunkHandler(options.sendChunk ?? defaultSendChunkDeps())));
 
-  // TODO(chunk-failed): router.post("/chunk-failed", jobRoute(chunkFailedHandler));
+  router.post("/chunk-failed", jobRoute(createChunkFailedHandler(options.chunkFailed ?? { db })));
   router.post("/watchdog", jobRoute(createWatchdogHandler(options.watchdog ?? defaultWatchdogDeps())));
 
   return router;

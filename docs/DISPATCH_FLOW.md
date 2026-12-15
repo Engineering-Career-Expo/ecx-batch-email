@@ -106,6 +106,7 @@ Chunks are pushed into QStash using the QStash batch publish endpoint:
 - **State Transition:** The returned QStash message ID is stored in `dispatch_chunks.qstash_message_id`, and chunk status transitions from `PLANNED` to `QUEUED`.
 - **Watchdog Enrollment:** A delayed message targeting `{APP_BASE_URL}/internal/jobs/watchdog` is published to initiate campaign health monitoring.
 - **Handling Partial Publish Failures:** If QStash publishing fails part-way, the endpoint returns an error. Unsent chunks remain `PLANNED`. The user can click "Retry dispatch"; re-publishing only selects `PLANNED` chunks, and deduplication IDs guarantee zero duplicate deliveries.
+- **Failure Callback (`services/queue/chunk-failed.ts`):** QStash calls it after the last retry, and also after a 489. The original message arrives base64-encoded in `sourceBody`. The chunk is settled only when the callback's `sourceMessageId` equals the chunk's stored `qstash_message_id`, so a superseded message (the watchdog republished the chunk, or retry-failed re-planned it) can never fail a chunk that has a live one. A matching chunk in `QUEUED` or `RETRY`, or `SENDING` with an expired lease, becomes `FAILED`; its `PENDING` recipients become `FAILED` with `error_code = 'CHUNK_FAILED'` and `failed_count` moves with them, under the campaign row lock. Any other state (already settled by send-chunk, or inside a live lease) is acknowledged with 200 and left alone. The watchdog then completes the campaign as `COMPLETED_WITH_ERRORS`, and "Retry failed chunks" (§6.4) is the way back.
 
 ---
 
