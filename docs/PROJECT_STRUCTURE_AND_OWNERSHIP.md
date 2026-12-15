@@ -476,6 +476,32 @@ To enable parallel development without blocking, team members must adhere to the
   - **`campaign.totalRecipients`** is the stored total set at upload time. **`counters.totalRecipients`** is the live row count. The two match unless rows are added or removed after upload.
   - **`chunks.byStatus`** always lists all nine chunk statuses, with zero for any status that has no chunks.
   - **Needs attention view:** `GET /api/v1/campaigns/:id/recipients?status=FAILED` (or `BOUNCED`, `SUPPRESSED`, …) returns `{ "items": [...], "nextCursor": "..." | null }` in file order. Pass `nextCursor` back as `?cursor=` to get the next page.
+* **Dispatch Preview (confirmation dialog):**
+  `GET /api/v1/campaigns/:id/dispatch-preview` says what `POST /dispatch` would do right now, without doing it. Same permission as dispatch (`campaign:dispatch`, track-scoped), sent with `Cache-Control: no-store`. It reads only, so a dispatch can still be refused if something changes in between.
+  ```json
+  {
+    "campaignId": "uuid",
+    "status": "DRAFT",
+    "retryDispatch": false,
+    "pendingRecipients": 1250,
+    "suppressedCount": 4,
+    "sendableRecipients": 1246,
+    "chunkSize": 100,
+    "chunkCount": 13,
+    "estimatedSeconds": 40,
+    "testSentAt": "2026-12-15T10:00:00.000Z",
+    "blockers": [
+      {
+        "code": "TEST_SEND_REQUIRED",
+        "message": "Send a test email of the current template version before dispatching.",
+        "details": { "templateVersionId": "uuid" }
+      }
+    ]
+  }
+  ```
+  - **`blockers`** is empty when dispatch would go ahead, and otherwise lists every reason it would be refused, in the order dispatch checks them. `code`, `message` and `details` are exactly what `POST /dispatch` returns in a 409 (`error.message`, and `error.details.reason` = `code`), so one handler covers both: `INVALID_STATUS`, `ALREADY_DISPATCHED`, `RELEASE_GATE`, `SENDER_DOMAIN_NOT_ALLOWED`, `TEST_SEND_REQUIRED`, `NO_RECIPIENTS`, `NO_SENDABLE_RECIPIENTS`.
+  - **`suppressedCount`** counts pending recipients on the active suppression list; dispatch drops them when it plans chunks. **`chunkCount`** and **`estimatedSeconds`** cover the remaining `sendableRecipients`.
+  - **`retryDispatch`** is `true` for a `SENDING` campaign whose publish failed part-way. `POST /dispatch` then republishes the leftover chunks ("Retry dispatch") instead of refusing, so `blockers` is empty.
 
 ---
 
