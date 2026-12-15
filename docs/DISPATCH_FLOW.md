@@ -263,6 +263,7 @@ The system guarantees that recipients receive at most one email per campaign, ev
 ### The 24-Hour Ambiguity Window
 Resend stores idempotency keys for 24 hours. If a chunk's execution status remains unresolved (e.g. handler crashed, network went down, database was unreachable) for more than 24 hours:
 - The self-rescheduling watchdog moves the chunk to `NEEDS_REVIEW`.
+- send-chunk's lease claim also refuses any chunk first attempted more than 23 hours ago, atomically with the claim, and moves it to `NEEDS_REVIEW` (answering 489). So a late QStash retry, a resume of an old `HELD` chunk, or a campaign whose watchdog chain died can never reach Resend after the key has expired. A chunk inside a live lease is left to its holder.
 - The chunk is **never auto-retried**.
 - An operator reconciles delivery status against Resend logs using the email tags (`campaign_id`, `chunk_id`) before taking manual action.
 

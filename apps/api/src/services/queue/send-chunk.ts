@@ -20,7 +20,14 @@ import { renderChunk } from "../templates/index.js";
 import type { RecipientData } from "../templates/types.js";
 import { createUnsubscribeUrlBuilder } from "../templates/unsubscribe.js";
 import { bisectRejectedBatch, type BisectionStop } from "./bisect.js";
-import { appendAttempt, claimChunkLease, type AttemptLogEntry, type ClaimedChunk } from "./chunk-lease.js";
+import {
+  AMBIGUITY_WINDOW_MESSAGE,
+  appendAttempt,
+  claimChunkLease,
+  escalatePastWindow,
+  type AttemptLogEntry,
+  type ClaimedChunk,
+} from "./chunk-lease.js";
 
 /**
  * POST /internal/jobs/send-chunk: one QStash delivery = one chunk of up to 100
@@ -104,6 +111,13 @@ export async function sendChunk(input: SendChunkInput, deps: SendChunkDeps, log:
   // Step 5: lease.
   const claimed = await claimChunkLease(db, input.chunkId);
   if (!claimed) {
+    // Refused because the chunk is past the ambiguity window (s4): it must not
+    // reach Resend again. 489 stops QStash; the failure callback finds the
+    // chunk already NEEDS_REVIEW and leaves it.
+    if (await escalatePastWindow(db, input.chunkId)) {
+      log.error({ event: "chunk.needs_review" }, "send-chunk: past the ambiguity window; NEEDS_REVIEW, not sent");
+      return nonRetryable("NEEDS_REVIEW", AMBIGUITY_WINDOW_MESSAGE);
+    }
     const status = await chunkStatus(db, input.chunkId);
     if (status && FINISHED_CHUNKS.has(status)) return committed({ duplicate: true, chunkStatus: status });
     log.info({ chunkStatus: status }, "send-chunk: lease held elsewhere or chunk not claimable");

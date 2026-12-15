@@ -300,6 +300,71 @@ describe.skipIf(!available)("send-chunk handler against real Postgres", () => {
     expect(res.body.result).toBe("non-retryable");
   });
 
+  describe("ambiguity window (DISPATCH_FLOW s4)", () => {
+    /** Puts the chunk in `status`, first attempted `hours` ago. */
+    const age = (chunkId: string, status: string, hours: number, leaseSeconds: number | null = null) =>
+      f.sql`
+        update dispatch_chunks
+        set status = ${status}, attempt_count = 2, last_error = 'Resend 503',
+            first_attempt_at = now() - ${hours}::numeric * interval '1 hour',
+            lease_until = case when ${leaseSeconds}::int is null then null
+                               else now() + make_interval(secs => ${leaseSeconds ?? 0}) end
+        where id = ${chunkId}
+      `;
+
+    it("refuses a chunk first attempted past the window: NEEDS_REVIEW, 489, nothing sent", async () => {
+      const sender = new MockBatchEmailSender();
+      const c = await queuedChunk(2);
+      await age(c.chunkId, "RETRY", 23.5);
+
+      const res = await deliver(appWith(sender), c.body);
+
+      expect(res.status).toBe(489);
+      expect(res.body).toMatchObject({ result: "non-retryable", reason: "NEEDS_REVIEW" });
+      expect(sender.calls).toHaveLength(0);
+      const row = await f.sql<{ status: string; last_error: string; attempt_count: number }[]>`
+        select status, last_error, attempt_count from dispatch_chunks where id = ${c.chunkId}`;
+      expect(row[0]).toMatchObject({ status: "NEEDS_REVIEW", attempt_count: 2 });
+      expect(row[0]!.last_error).toContain("Last error: Resend 503");
+      expect((await recipients(c.id)).every((r) => r.status === "PENDING")).toBe(true);
+    });
+
+    it("also refuses a SENDING chunk whose lease expired past the window", async () => {
+      const sender = new MockBatchEmailSender();
+      const c = await queuedChunk(1);
+      await age(c.chunkId, "SENDING", 30, -10);
+
+      const res = await deliver(appWith(sender), c.body);
+
+      expect(res.status).toBe(489);
+      expect((await chunk(c.chunkId)).status).toBe("NEEDS_REVIEW");
+      expect(sender.calls).toHaveLength(0);
+    });
+
+    it("leaves a live lease past the window to its holder (503, not escalated)", async () => {
+      const sender = new MockBatchEmailSender();
+      const c = await queuedChunk(1);
+      await age(c.chunkId, "SENDING", 30, 90);
+
+      const res = await deliver(appWith(sender), c.body);
+
+      expect(res.status).toBe(503);
+      expect((await chunk(c.chunkId)).status).toBe("SENDING");
+    });
+
+    it("still retries a chunk inside the window", async () => {
+      const sender = new MockBatchEmailSender();
+      const c = await queuedChunk(1);
+      await age(c.chunkId, "RETRY", 22);
+
+      const res = await deliver(appWith(sender), c.body);
+
+      expect(res.status).toBe(200);
+      expect(sender.calls).toHaveLength(1);
+      expect((await chunk(c.chunkId)).status).toBe("SENT");
+    });
+  });
+
   it("rejects an unsigned request before doing anything", async () => {
     const sender = new MockBatchEmailSender();
     const c = await queuedChunk(1);
