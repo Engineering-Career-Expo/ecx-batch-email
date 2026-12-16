@@ -185,7 +185,7 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 - Index `campaigns_created_by_created_at_idx` on `(created_by, created_at DESC)` for dashboard campaign lists.
 - Check constraints `campaigns_from_email_lower_check` and `campaigns_reply_to_email_lower_check` enforce lowercase normalization when non-null.
 - Watchdog reconciles counters against `grouped COUNT(*)` over `campaign_recipients`.
-- **Delivery counters are derived, not stored.** `delivered_count`, `bounced_count`, and `complained_count` are computed at read time via `COUNT(*)` over `campaign_recipients (campaign_id, status)`.
+- **Delivery counters are derived, not stored.** `delivered_count`, `bounced_count`, and `complained_count` are computed for telemetry with a grouped `COUNT(*)` over the `campaign_recipients (campaign_id, status)` index. Webhook-maintained columns would lock the campaign row after a recipient row, the opposite order to Cancel (campaign row, then recipients), and deadlock under load (DISPATCH_FLOW s8).
 
 **Deferred columns (documented, not yet in `schema.ts`):** nothing in the API writes these today, so they are left out of the schema for now. Add them in a schema-only PR (via Mary) when the feature that needs them is built.
 
@@ -395,3 +395,21 @@ erDiagram
     campaigns ||--o{ campaign_recipients : "targets"
     campaigns ||--o{ dispatch_chunks : "plans into"
     campaigns ||--o{ suppression_list : "causes suppression (optional)"
+---
+
+## 6. Production & Operational Notes
+
+1. **Connection Pooling & Driver Selection:**
+   Must use a pooled PostgreSQL connection (e.g., Neon serverless driver, Supabase transaction pooler, or PgBouncer in transaction mode). Handlers must never open persistent transactions across external network calls.
+2. **Atomic Transitions:**
+   - Chunk Claim Lease: `UPDATE dispatch_chunks ... RETURNING *`
+   - Chunk Commit: `campaign_recipients` status update + `dispatch_chunks` status `SENT` + `campaigns` counter increment in a single database transaction.
+   - Chunk Planning: Insert `dispatch_chunks` rows + update campaign `SENDING` in a single transaction.
+3. **Data Retention & Privacy:**
+   `campaign_recipients`, `uploads.row_issues`, and `webhook_events.payload` contain personal data. Define a retention lifecycle (e.g. purge recipient personal data 90 days after expo cycle completion). Retain `suppression_list` permanently to prevent re-contacting opted-out individuals.
+4. **Cascade Deletes:**
+   Campaign deletion cascades to `uploads`, `campaign_recipients`, and `dispatch_chunks`. In contrast, `suppression_list` and `webhook_events` deliberately use `ON DELETE SET NULL` or no foreign keys so compliance records survive campaign deletions.
+5. **Observability via Structured Logs:**
+   Because unified audit and attempt tables were consolidated, every log line produced by `apps/api` must include `campaign_id` and `chunk_id` for complete log correlation.
+6. **Row Level Security (RLS):**
+   All tables enable Row Level Security (`ALTER TABLE "<table>" ENABLE ROW LEVEL SECURITY;`) with no public policies so Supabase Data API roles have no access while the API connects as table owner. Any new table must enable RLS in the migration that creates it.
