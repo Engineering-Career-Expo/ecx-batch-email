@@ -124,7 +124,7 @@ async function main(): Promise<void> {
       trackIds: input.trackIds,
       passwordHash: await hashPassword(password),
     })
-    .onConflictDoNothing({ target: users.email })
+    .onConflictDoNothing()
     .returning({ id: users.id });
 
   if (!created) throw new UsageError(`A user with email ${input.email} already exists`);

@@ -11,7 +11,7 @@ export const suppressionReasonEnum = pgEnum('suppression_reason', ['HARD_BOUNCE'
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey().defaultRandom(),
-  email: text('email').notNull().unique(),
+  email: text('email').notNull(),
   fullName: text('full_name').notNull(),
   role: userRoleEnum('role').notNull(),
   trackIds: uuid('track_ids').array().notNull().default([]),
@@ -22,7 +22,9 @@ export const users = pgTable('users', {
   lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  emailLowerUnique: uniqueIndex('users_email_lower_unique').on(sql`lower(${t.email})`),
+}));
 
 export const tracks = pgTable('tracks', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -34,12 +36,19 @@ export const tracks = pgTable('tracks', {
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  brandPrimaryColorHexCheck: check(
+    'tracks_brand_primary_color_hex_check',
+    sql`${t.brandPrimaryColor} ~ '^#[0-9A-Fa-f]{6}$'`
+  ),
+}));
 
 export const templates = pgTable('templates', {
   id: uuid('id').primaryKey().defaultRandom(),
   trackId: uuid('track_id').references(() => tracks.id, { onDelete: 'set null' }),
+  slug: text('slug').unique(),
   name: text('name').notNull(),
+  description: text('description'),
   subject: text('subject').notNull(),
   mjmlContent: text('mjml_content').notNull(),
   status: templateStatusEnum('status').notNull().default('DRAFT'),
@@ -58,18 +67,24 @@ export const templateVersions = pgTable('template_versions', {
   variablesSchema: jsonb('variables_schema'),
   createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  templateVersionUnique: uniqueIndex('template_versions_template_version_unique').on(t.templateId, t.versionNumber),
+}));
 
 export const campaigns = pgTable('campaigns', {
   id: uuid('id').primaryKey().defaultRandom(),
   trackId: uuid('track_id').references(() => tracks.id, { onDelete: 'set null' }),
   name: text('name').notNull(),
+  fromName: text('from_name'),
+  fromEmail: text('from_email'),
+  replyToEmail: text('reply_to_email'),
   templateVersionId: uuid('template_version_id').references(() => templateVersions.id, { onDelete: 'restrict' }).notNull(),
   status: campaignStatusEnum('status').notNull().default('DRAFT'),
   epoch: integer('epoch').notNull().default(0),
   totalRecipients: integer('total_recipients').notNull().default(0),
   sentCount: integer('sent_count').notNull().default(0),
   failedCount: integer('failed_count').notNull().default(0),
+  lastError: text('last_error'),
   testSentAt: timestamp('test_sent_at', { withTimezone: true }),
   testSentBy: uuid('test_sent_by').references(() => users.id, { onDelete: 'set null' }),
   testTemplateVersionId: uuid('test_template_version_id').references(() => templateVersions.id, { onDelete: 'set null' }),
@@ -80,7 +95,21 @@ export const campaigns = pgTable('campaigns', {
   createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  fromEmailLowerCheck: check(
+    'campaigns_from_email_lower_check',
+    sql`${t.fromEmail} is null or ${t.fromEmail} = lower(${t.fromEmail})`
+  ),
+  replyToEmailLowerCheck: check(
+    'campaigns_reply_to_email_lower_check',
+    sql`${t.replyToEmail} is null or ${t.replyToEmail} = lower(${t.replyToEmail})`
+  ),
+  activeStatusIdx: index('campaigns_active_status_idx')
+    .on(t.status)
+    .where(sql`${t.status} in ('SENDING', 'PAUSED', 'PAUSED_ERROR')`),
+  createdByCreatedAtIdx: index('campaigns_created_by_created_at_idx')
+    .on(t.createdBy, t.createdAt.desc()),
+}));
 
 export const uploads = pgTable('uploads', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -122,6 +151,7 @@ export const campaignRecipients = pgTable('campaign_recipients', {
   complainedAt: timestamp('complained_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
+  campaignPositionUnique: uniqueIndex('campaign_recipients_campaign_position_unique').on(t.campaignId, t.position),
   campaignEmailUnique: uniqueIndex('campaign_recipients_campaign_email_unique').on(t.campaignId, t.email),
 
   // Chunk planning, the "Needs attention" view, and the telemetry counts
@@ -136,6 +166,11 @@ export const campaignRecipients = pgTable('campaign_recipients', {
   resendMessageIdUnique: uniqueIndex('campaign_recipients_resend_message_id_unique')
     .on(t.resendMessageId)
     .where(sql`${t.resendMessageId} is not null`),
+
+  emailLowerCheck: check(
+    'campaign_recipients_email_lower_check',
+    sql`${t.email} = lower(${t.email})`
+  ),
 }));
 
 /**
@@ -293,6 +328,11 @@ export const suppressionList = pgTable('suppression_list', {
   activeEmailUnique: uniqueIndex('suppression_list_email_active_unique')
     .on(t.email)
     .where(sql`${t.removedAt} is null`),
+
+  emailLowerCheck: check(
+    'suppression_list_email_lower_check',
+    sql`${t.email} = lower(${t.email})`
+  ),
 }));
 
 /**

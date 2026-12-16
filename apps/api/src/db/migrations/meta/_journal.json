@@ -50,6 +50,13 @@
       "when": 1796813157269,
       "tag": "0006_enable_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797323504660,
+      "tag": "0007_sender_integrity_templates",
+      "breakpoints": true
     }
   ]
 }
