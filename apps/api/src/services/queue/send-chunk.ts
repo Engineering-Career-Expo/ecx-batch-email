@@ -399,12 +399,16 @@ class Attempt {
    * 401/403 is systemic (bad key, unverified domain): every other chunk would
    * fail the same way, so the campaign stops instead of burning retries.
    * Campaign row first, then the chunk: Cancel's lock order.
+   *
+   * last_error is what the dashboard shows as the reason. Only the chunk that
+   * moves the campaign out of SENDING writes it, so a second chunk failing
+   * the same way does not overwrite the first reason.
    */
   private async pauseCampaign(attemptLog: AttemptLogEntry[], message: string, providerStatus: number): Promise<void> {
     await this.db.transaction(async (tx) => {
       await tx
         .update(campaigns)
-        .set({ status: "PAUSED_ERROR", updatedAt: sql`now()` })
+        .set({ status: "PAUSED_ERROR", lastError: `Resend ${providerStatus}: ${message}`, updatedAt: sql`now()` })
         .where(and(eq(campaigns.id, this.claimed.campaignId), eq(campaigns.status, "SENDING")));
       await tx
         .update(dispatchChunks)

@@ -88,8 +88,8 @@ describe.skipIf(!available)("send-chunk handler against real Postgres", () => {
 
   const counters = async (campaignId: string) =>
     (
-      await f.sql<{ status: string; sent_count: number; failed_count: number }[]>`
-        select status, sent_count, failed_count from campaigns where id = ${campaignId}
+      await f.sql<{ status: string; sent_count: number; failed_count: number; last_error: string | null }[]>`
+        select status, sent_count, failed_count, last_error from campaigns where id = ${campaignId}
       `
     )[0]!;
 
@@ -247,7 +247,7 @@ describe.skipIf(!available)("send-chunk handler against real Postgres", () => {
 
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ result: "campaign-halted", chunkStatus: "HELD" });
-    expect((await counters(c.id)).status).toBe("PAUSED_ERROR");
+    expect(await counters(c.id)).toMatchObject({ status: "PAUSED_ERROR", last_error: "Resend 403: domain not verified" });
     expect((await chunk(c.chunkId)).status).toBe("HELD");
     expect((await recipients(c.id)).every((r) => r.status === "PENDING")).toBe(true);
   });
