@@ -395,6 +395,8 @@ erDiagram
     campaigns ||--o{ campaign_recipients : "targets"
     campaigns ||--o{ dispatch_chunks : "plans into"
     campaigns ||--o{ suppression_list : "causes suppression (optional)"
+```
+
 ---
 
 ## 6. Production & Operational Notes
