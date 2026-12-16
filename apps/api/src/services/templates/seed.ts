@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { templates, templateVersions } from "../../db/schema.js";
 import type { Database, Queryable } from "../campaigns/ports.js";
 import { TEMPLATE_CATALOG, type CatalogTemplate } from "./catalog/index.js";
@@ -18,7 +18,10 @@ import { compileTemplate } from "./compiler.js";
 
 /** Stored in template_versions.variables_schema. */
 export interface CatalogVariablesSchema {
-  /** The catalog key, until templates gets its own slug column. */
+  /**
+   * The catalog key. templates.slug is the lookup key now; this copy stays
+   * because preview reads the catalog's sample data from the version.
+   */
   slug: string;
   /** Every template-specific variable the compiled template references. */
   variables: string[];
@@ -68,7 +71,9 @@ export async function seedCatalogTemplates(
           await tx
             .insert(templates)
             .values({
+              slug: entry.slug,
               name: entry.name,
+              description: entry.description,
               subject: entry.subject,
               mjmlContent: entry.bodyMjml,
               status: "PUBLISHED",
@@ -101,18 +106,42 @@ export async function seedCatalogTemplates(
 }
 
 /**
- * The stored copy of a catalog entry: a template-wide (track_id IS NULL)
- * template with the catalog name. Switch to the slug column once it exists.
+ * The stored copy of a catalog entry, found by slug, so renaming a catalog
+ * template does not seed a second copy.
+ *
+ * A row seeded before templates had a slug column (migration 0007) has a NULL
+ * slug. It is adopted by name, as the seed matched before, and given its slug
+ * and description, so it is not duplicated and every later run finds it by slug.
  */
 async function findCatalogTemplate(
   q: Queryable,
   entry: CatalogTemplate
 ): Promise<{ templateId: string; versionId: string | null } | null> {
+  const bySlug = await latestVersionOf(q, eq(templates.slug, entry.slug));
+  if (bySlug) return bySlug;
+
+  const legacy = await latestVersionOf(
+    q,
+    and(eq(templates.name, entry.name), isNull(templates.trackId), isNull(templates.slug))
+  );
+  if (!legacy) return null;
+
+  await q
+    .update(templates)
+    .set({ slug: entry.slug, description: entry.description, updatedAt: sql`now()` })
+    .where(eq(templates.id, legacy.templateId));
+  return legacy;
+}
+
+async function latestVersionOf(
+  q: Queryable,
+  where: SQL | undefined
+): Promise<{ templateId: string; versionId: string | null } | null> {
   const [row] = await q
     .select({ templateId: templates.id, versionId: templateVersions.id })
     .from(templates)
     .leftJoin(templateVersions, eq(templateVersions.templateId, templates.id))
-    .where(and(eq(templates.name, entry.name), isNull(templates.trackId)))
+    .where(where)
     .orderBy(sql`${templateVersions.versionNumber} desc nulls last`)
     .limit(1);
   return row ?? null;

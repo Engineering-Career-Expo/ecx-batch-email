@@ -8,6 +8,7 @@ const available = await databaseAvailable();
 const sql = testSql();
 
 const NAMES = TEMPLATE_CATALOG.map((t) => t.name);
+const SLUGS = TEMPLATE_CATALOG.map((t) => t.slug);
 
 /** Catalog templates as stored, with their versions. Only template-wide rows are the seed's. */
 async function storedCatalog() {
@@ -15,6 +16,8 @@ async function storedCatalog() {
     {
       template_id: string;
       name: string;
+      slug: string | null;
+      description: string | null;
       status: string;
       track_id: string | null;
       subject: string;
@@ -24,7 +27,7 @@ async function storedCatalog() {
       variables_schema: { slug: string; variables: string[]; requiredVariables: string[] } | null;
     }[]
   >`
-    select t.id as template_id, t.name, t.status, t.track_id, t.subject,
+    select t.id as template_id, t.name, t.slug, t.description, t.status, t.track_id, t.subject,
            v.id as version_id, v.version_number, v.compiled_html, v.variables_schema
     from templates t
     left join template_versions v on v.template_id = t.id
@@ -36,11 +39,11 @@ async function storedCatalog() {
 describe.skipIf(!available)("catalog template seed against real Postgres", () => {
   beforeEach(async () => {
     // Versions cascade with their template.
-    await sql`delete from templates where name in ${sql(NAMES)} and track_id is null`;
+    await sql`delete from templates where (name in ${sql(NAMES)} and track_id is null) or slug in ${sql(SLUGS)}`;
   });
 
   afterAll(async () => {
-    await sql`delete from templates where name in ${sql(NAMES)} and track_id is null`;
+    await sql`delete from templates where (name in ${sql(NAMES)} and track_id is null) or slug in ${sql(SLUGS)}`;
     await sql.end();
   });
 
@@ -54,6 +57,8 @@ describe.skipIf(!available)("catalog template seed against real Postgres", () =>
     for (const entry of TEMPLATE_CATALOG) {
       const row = rows.find((r) => r.name === entry.name)!;
       expect(row, entry.slug).toBeDefined();
+      expect(row.slug).toBe(entry.slug);
+      expect(row.description).toBe(entry.description);
       expect(row.status).toBe("PUBLISHED");
       expect(row.track_id).toBeNull();
       expect(row.version_number).toBe(1);
@@ -103,6 +108,41 @@ describe.skipIf(!available)("catalog template seed against real Postgres", () =>
     const rows = (await storedCatalog()).filter((r) => r.name === entry.name);
     expect(rows).toHaveLength(1);
     expect(rows[0]!.version_number).toBe(1);
+  });
+
+  it("finds a stored template by slug, so a renamed catalog entry is not seeded twice", async () => {
+    const first = await seedCatalogTemplates(db);
+    const entry = TEMPLATE_CATALOG[0]!;
+    await sql`update templates set name = ${entry.name + " (old name)"} where slug = ${entry.slug}`;
+
+    const second = await seedCatalogTemplates(db);
+
+    const again = second.find((r) => r.slug === entry.slug)!;
+    expect(again.outcome).toBe("exists");
+    expect(again.versionId).toBe(first.find((r) => r.slug === entry.slug)!.versionId);
+    const [{ count }] = await sql<{ count: number }[]>`select count(*)::int as count from templates where slug = ${entry.slug}`;
+    expect(count).toBe(1);
+  });
+
+  it("adopts a row seeded before the slug column existed and fills in its slug and description", async () => {
+    const entry = TEMPLATE_CATALOG[0]!;
+    const [legacy] = await sql<{ id: string }[]>`
+      insert into templates (name, subject, mjml_content, status)
+      values (${entry.name}, ${entry.subject}, ${entry.bodyMjml}, 'PUBLISHED')
+      returning id
+    `;
+    await sql`
+      insert into template_versions (template_id, version_number, subject, mjml_content, compiled_html)
+      values (${legacy!.id}, 1, ${entry.subject}, ${entry.bodyMjml}, '<html></html>')
+    `;
+
+    const results = await seedCatalogTemplates(db);
+
+    const adopted = results.find((r) => r.slug === entry.slug)!;
+    expect(adopted).toMatchObject({ outcome: "exists", templateId: legacy!.id });
+    const rows = (await storedCatalog()).filter((r) => r.name === entry.name);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ slug: entry.slug, description: entry.description });
   });
 
   it("writes nothing when any catalog entry fails to compile", async () => {

@@ -161,13 +161,14 @@ async function latestVersions(q: Queryable, templateIds: string[]): Promise<Map<
 
 function toSummary(row: TemplateRow, version: VersionRow | null): TemplateSummary {
   const schema = version ? readVariablesSchema(version.variablesSchema) : null;
-  const slug = schema?.slug ?? null;
+  // The columns are authoritative. The fallbacks cover a catalog row seeded
+  // before migration 0007 that the seed has not been re-run on yet.
+  const slug = row.slug ?? schema?.slug ?? null;
   return {
     id: row.id,
     slug,
     name: row.name,
-    // Until templates has its own description column, catalog templates borrow the catalog's.
-    description: slug ? (getCatalogTemplate(slug)?.description ?? null) : null,
+    description: row.description ?? (slug ? (getCatalogTemplate(slug)?.description ?? null) : null),
     trackId: row.trackId,
     status: row.status,
     latestVersion:
