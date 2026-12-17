@@ -20,6 +20,7 @@ import {
   type TimestampCursor,
 } from "../../lib/keyset-cursor.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
+import { emailDomain, isSenderDomainAllowed } from "./control-config.js";
 import type { Database, Queryable } from "./ports.js";
 import { chunkSummary, type CampaignStatus, type ChunkSummary, type RecipientStatus } from "./queries.js";
 
@@ -45,6 +46,7 @@ export const CAMPAIGN_INVALID = {
   TEMPLATE_HAS_NO_VERSION: "TEMPLATE_HAS_NO_VERSION",
   TEMPLATE_TRACK_MISMATCH: "TEMPLATE_TRACK_MISMATCH",
   TRACK_NOT_FOUND: "TRACK_NOT_FOUND",
+  SENDER_DOMAIN_NOT_ALLOWED: "SENDER_DOMAIN_NOT_ALLOWED",
 } as const;
 
 const notDraft = (status: CampaignStatus, action: string) =>
@@ -53,8 +55,11 @@ const notDraft = (status: CampaignStatus, action: string) =>
     status,
   });
 
-const invalid = (reason: (typeof CAMPAIGN_INVALID)[keyof typeof CAMPAIGN_INVALID], message: string) =>
-  new ValidationError(message, { reason });
+const invalid = (
+  reason: (typeof CAMPAIGN_INVALID)[keyof typeof CAMPAIGN_INVALID],
+  message: string,
+  details: Record<string, unknown> = {}
+) => new ValidationError(message, { reason, ...details });
 
 // ---------------------------------------------------------------------------
 // Read model
@@ -303,23 +308,87 @@ export interface CreateCampaignInput {
   name: string;
   templateId: string;
   trackId: string | null;
+  /**
+   * The campaign's own sender. Each is optional: null (or omitted) stores
+   * NULL, and the env default (DEFAULT_SENDER_NAME / DEFAULT_SENDER_EMAIL)
+   * applies wherever the sender is resolved, exactly as for campaigns created
+   * before these columns existed. A reply-to left NULL falls back to the
+   * track's default_reply_to.
+   */
+  fromName?: string | null;
+  fromEmail?: string | null;
+  replyToEmail?: string | null;
+}
+
+export interface CampaignCreatePolicy {
+  /** ALLOWED_SENDER_DOMAINS, lower-cased. Empty means the check is off (never in production). */
+  allowedSenderDomains: readonly string[];
+}
+
+/**
+ * The DB requires both addresses lower-case (campaigns_*_lower_check, 0007).
+ * Lower-casing the whole address is safe here: every real mailbox provider
+ * treats the local part case-insensitively, and the domain always is.
+ */
+const normalizeEmail = (email: string | null | undefined): string | null => {
+  const trimmed = email?.trim().toLowerCase();
+  return trimmed ? trimmed : null;
+};
+
+/**
+ * A sender outside ALLOWED_SENDER_DOMAINS would be refused at dispatch by the
+ * release gate. Refusing it here instead puts the error on the form, where it
+ * can be fixed, rather than on the dispatch button after recipients are
+ * uploaded and a test has been sent.
+ */
+function assertSenderDomainAllowed(fromEmail: string | null, policy: CampaignCreatePolicy): void {
+  if (fromEmail === null || isSenderDomainAllowed(fromEmail, policy.allowedSenderDomains)) return;
+  throw invalid(
+    CAMPAIGN_INVALID.SENDER_DOMAIN_NOT_ALLOWED,
+    `The sender domain "${emailDomain(fromEmail)}" is not allowed. Use an address on: ${policy.allowedSenderDomains.join(", ")}.`,
+    { domain: emailDomain(fromEmail), allowedDomains: policy.allowedSenderDomains }
+  );
 }
 
 export async function createCampaign(
   q: Queryable,
   user: AuthenticatedUser,
   input: CreateCampaignInput,
+  policy: CampaignCreatePolicy,
   log: Logger
 ): Promise<CampaignDetail> {
+  const fromEmail = normalizeEmail(input.fromEmail);
+  const replyToEmail = normalizeEmail(input.replyToEmail);
+  const fromName = input.fromName?.trim() || null;
+
+  // No database work before the cheap, local check.
+  assertSenderDomainAllowed(fromEmail, policy);
   await assertTrackExists(q, input.trackId);
   const templateVersionId = await pinTemplateVersion(q, input.templateId, input.trackId);
 
   const [created] = await q
     .insert(campaigns)
-    .values({ name: input.name, trackId: input.trackId, templateVersionId, createdBy: user.id })
+    .values({
+      name: input.name,
+      trackId: input.trackId,
+      templateVersionId,
+      fromName,
+      fromEmail,
+      replyToEmail,
+      createdBy: user.id,
+    })
     .returning({ id: campaigns.id });
 
-  log.info({ event: "campaign.created", campaignId: created!.id, templateVersionId }, "Campaign created");
+  log.info(
+    {
+      event: "campaign.created",
+      campaignId: created!.id,
+      templateVersionId,
+      // Which sender fields were set, not their values: the log stays free of addresses.
+      customSender: { fromName: fromName !== null, fromEmail: fromEmail !== null, replyToEmail: replyToEmail !== null },
+    },
+    "Campaign created"
+  );
   return getCampaign(q, created!.id);
 }
 

@@ -149,6 +149,115 @@ describe.skipIf(!available)("campaign CRUD", () => {
     });
   });
 
+  describe("POST /campaigns: sender", () => {
+    const senderOf = async (id: string) =>
+      (await sql<{ from_name: string | null; from_email: string | null; reply_to_email: string | null }[]>`
+        select from_name, from_email, reply_to_email from campaigns where id = ${id}
+      `)[0];
+
+    it("stores the campaign's own sender, with both addresses lower-cased", async () => {
+      const res = await create({
+        name: "Custom sender",
+        trackId: ids.trackA,
+        fromName: "  ECX Interviews Desk  ",
+        fromEmail: "  Interviews@ECX.com.NG ",
+        replyToEmail: "Coordinator@Gmail.COM",
+      });
+
+      expect(res.status).toBe(201);
+      expect(await senderOf(res.body.campaign.id)).toEqual({
+        from_name: "ECX Interviews Desk",
+        from_email: "interviews@ecx.com.ng",
+        reply_to_email: "coordinator@gmail.com",
+      });
+    });
+
+    // NULL is "use the default": DEFAULT_SENDER_* for from, the track's
+    // default_reply_to for reply-to, resolved where the email is built.
+    it("stores NULL for each field left out, null or blank, so the defaults apply", async () => {
+      for (const sender of [
+        {},
+        { fromName: null, fromEmail: null, replyToEmail: null },
+        { fromName: "  ", fromEmail: "", replyToEmail: " " },
+      ]) {
+        const res = await create({ name: "Default sender", ...sender });
+        expect(res.status, JSON.stringify(sender)).toBe(201);
+        expect(await senderOf(res.body.campaign.id)).toEqual({ from_name: null, from_email: null, reply_to_email: null });
+      }
+    });
+
+    it("sets each field independently", async () => {
+      const res = await create({ name: "Name only", fromName: "Admissions" });
+      expect(await senderOf(res.body.campaign.id)).toEqual({ from_name: "Admissions", from_email: null, reply_to_email: null });
+    });
+
+    it("refuses a from address outside ALLOWED_SENDER_DOMAINS with 400, before creating anything", async () => {
+      const name = `Bad sender ${randomUUID()}`;
+      // Exact domain match only: a verified ecx.com.ng says nothing about its subdomains.
+      for (const [fromEmail, domain] of [
+        ["noreply@gmail.com", "gmail.com"],
+        ["noreply@mail.ecx.com.ng", "mail.ecx.com.ng"],
+        ["noreply@ECX.com.ng.evil.example", "ecx.com.ng.evil.example"],
+      ]) {
+        const res = await create({ name, fromEmail });
+
+        expect(res.status, fromEmail).toBe(400);
+        expect(res.body.error.details).toEqual({
+          reason: "SENDER_DOMAIN_NOT_ALLOWED",
+          domain,
+          allowedDomains: ["ecx.com.ng"],
+        });
+      }
+      expect(await sql`select 1 from campaigns where name = ${name}`).toHaveLength(0);
+    });
+
+    it("checks the domain case-insensitively", async () => {
+      expect((await create({ name: "Upper domain", fromEmail: "noreply@ECX.COM.NG" })).status).toBe(201);
+    });
+
+    // Replies go to a person, often on a personal address; only the From
+    // domain carries SPF/DKIM and so only it is gated.
+    it("does not restrict the reply-to domain", async () => {
+      expect((await create({ name: "Any reply-to", replyToEmail: "chair@yahoo.com" })).status).toBe(201);
+    });
+
+    it("skips the domain check when no allow-list is configured (never in production)", async () => {
+      const { app: open } = f.harness({
+        settings: {
+          allowedSenderDomains: [],
+          dnsReleaseGatePassed: true,
+          enforceReleaseGate: false,
+          senderName: "ECX 7.0 Team",
+          senderEmail: "noreply@ecx.com.ng",
+        },
+      });
+      const res = await request(open)
+        .post(PATH)
+        .set("authorization", f.bearer("admin"))
+        .send({ name: "Open allow-list", templateId: ids.template, fromEmail: "anyone@example.org" });
+
+      expect(res.status).toBe(201);
+      apiCreated.push(res.body.campaign.id);
+    });
+
+    it("rejects malformed sender fields with 400", async () => {
+      for (const sender of [
+        { fromEmail: "not-an-email" },
+        { fromEmail: "a@b" },
+        { fromEmail: `${"a".repeat(250)}@ecx.com.ng` },
+        { fromEmail: 42 },
+        { replyToEmail: "nope" },
+        // CR/LF in a display name is header injection.
+        { fromName: "ECX\r\nBcc: victim@example.org" },
+        { fromName: "ECX\u0000Team" },
+        { fromName: "x".repeat(101) },
+      ]) {
+        const res = await create({ name: "Malformed sender", ...sender });
+        expect(res.status, JSON.stringify(sender)).toBe(400);
+      }
+    });
+  });
+
   describe("GET /campaigns", () => {
     it("shows a TRACK_LEAD only campaigns on their tracks", async () => {
       const a = (await create({ name: "A", trackId: ids.trackA })).body.campaign.id;
