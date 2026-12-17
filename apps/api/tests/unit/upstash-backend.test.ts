@@ -91,3 +91,51 @@ describe("upstashBackend with an injected limiter", () => {
     await expect(backend.check("k")).rejects.toThrow(/redis unreachable/);
   });
 });
+
+describe("upstashBackend refund", () => {
+  it("refunds with a negative rate on the same key", async () => {
+    const calls: { key: string; rate: number | undefined }[] = [];
+    const backend = upstashBackend(policy, {
+      limit: async (key, options) => {
+        calls.push({ key, rate: options?.rate });
+        return result();
+      },
+    });
+
+    await backend.refund("login-email:ada@ecx.test");
+
+    expect(calls).toEqual([{ key: "login-email:ada@ecx.test", rate: -1 }]);
+  });
+
+  it("consumes one unit on check, never passing a rate", async () => {
+    const rates: (number | undefined)[] = [];
+    const backend = upstashBackend(policy, {
+      limit: async (_key, options) => {
+        rates.push(options?.rate);
+        return result();
+      },
+    });
+
+    await backend.check("k");
+
+    expect(rates).toEqual([undefined]);
+  });
+
+  // A refund across a window boundary can leave the current window at -1,
+  // which Upstash reports as limit + 1 remaining.
+  it("clamps remaining to the limit", async () => {
+    const backend = upstashBackend(policy, { limit: async () => result({ remaining: 11 }) });
+
+    expect(await backend.refund("k")).toMatchObject({ allowed: true, remaining: 10 });
+  });
+
+  it("propagates a backend failure for the caller to handle", async () => {
+    const backend = upstashBackend(policy, {
+      limit: async () => {
+        throw new Error("redis unreachable");
+      },
+    });
+
+    await expect(backend.refund("k")).rejects.toThrow(/redis unreachable/);
+  });
+});

@@ -342,3 +342,110 @@ describe("backend failure", () => {
     expect(LOGIN_POLICIES.email).not.toHaveProperty("failOpen");
   });
 });
+
+// A backend that records refunds, so the bookkeeping is observable directly.
+function countingBackend(policy: { name: string; limit: number; windowSeconds: number }) {
+  const real = memoryBackend(policy);
+  const refunded: string[] = [];
+  const backend: RateLimitBackend = {
+    kind: "memory",
+    check: (key) => real.check(key),
+    refund: (key) => {
+      refunded.push(key);
+      return real.refund(key);
+    },
+  };
+  return { backend, refunded };
+}
+
+function refundApp(options: {
+  backend: RateLimitBackend;
+  keyBy?: Parameters<typeof createRateLimiter>[0]["keyBy"];
+  refundOnSuccess?: boolean;
+  failOpen?: boolean;
+  refundCalls?: number;
+}): Express {
+  const policy = { name: `t-rf-${Math.random()}`, limit: 5, windowSeconds: 60 };
+  const app = express();
+  app.use(requestContext);
+  app.use(express.json());
+  app.post(
+    "/go",
+    createRateLimiter({
+      ...policy,
+      keyBy: options.keyBy ?? (() => "one-bucket"),
+      backend: options.backend,
+      refundOnSuccess: options.refundOnSuccess ?? true,
+      failOpen: options.failOpen,
+    }),
+    asyncHandler(async (req, res) => {
+      for (let i = 0; i < (options.refundCalls ?? 1); i++) await refundRateLimits(req);
+      res.json({ ok: true });
+    })
+  );
+  app.use(publicErrorHandler);
+  return app;
+}
+
+describe("refundRateLimits", () => {
+  const policy = { name: "t-rf", limit: 5, windowSeconds: 60 };
+
+  it("refunds once per request however many times it is called", async () => {
+    const { backend, refunded } = countingBackend(policy);
+
+    await request(refundApp({ backend, refundCalls: 3 })).post("/go").send({});
+
+    expect(refunded).toHaveLength(1);
+  });
+
+  it("refunds only on limiters that opted in", async () => {
+    const { backend, refunded } = countingBackend(policy);
+
+    const res = await request(refundApp({ backend, refundOnSuccess: false })).post("/go").send({});
+
+    expect(res.headers["x-ratelimit-remaining"]).toBe("4");
+    expect(refunded).toEqual([]);
+  });
+
+  it("refunds into the bucket the request was counted in", async () => {
+    const { backend, refunded } = countingBackend(policy);
+
+    await request(refundApp({ backend, keyBy: () => "ada@ecx.test" })).post("/go").send({});
+
+    expect(refunded).toHaveLength(1);
+    expect(refunded[0]).toMatch(/:ada@ecx\.test$/);
+  });
+
+  // Nothing was taken, so nothing may be handed back: a refund here would
+  // credit the bucket for a request it never counted.
+  it("refunds nothing for a request that skipped limiting or failed open", async () => {
+    const skipped = countingBackend(policy);
+    await request(refundApp({ backend: skipped.backend, keyBy: () => null })).post("/go").send({});
+    expect(skipped.refunded).toEqual([]);
+
+    const refunded: string[] = [];
+    const down: RateLimitBackend = {
+      ...brokenBackend(),
+      refund: async (key) => {
+        refunded.push(key);
+        return memoryBackend(policy).refund(key);
+      },
+    };
+    const res = await request(refundApp({ backend: down, failOpen: true })).post("/go").send({});
+    expect(res.status).toBe(200);
+    expect(refunded).toEqual([]);
+  });
+
+  it("is a no-op on a request no limiter touched", async () => {
+    const app = express();
+    app.post(
+      "/go",
+      asyncHandler(async (req, res) => {
+        await refundRateLimits(req);
+        res.json({ ok: true });
+      })
+    );
+
+    expect((await request(app).post("/go")).status).toBe(200);
+  });
+});

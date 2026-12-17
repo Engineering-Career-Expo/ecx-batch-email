@@ -3,6 +3,7 @@ import type { Express } from "express";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/api/app.js";
+import { LOGIN_POLICIES } from "../../src/api/middlewares/rate-limiter.js";
 import { hashPassword } from "../../src/lib/tokens.js";
 import { INVALID_CREDENTIALS } from "../../src/services/auth/session.js";
 import { createControlPlaneFixtures, passThrough } from "../helpers/control-plane.js";
@@ -148,6 +149,23 @@ describe.skipIf(!available)("auth routes", () => {
       const blocked = await login({ email: u.email, password: PASSWORD }, limitedApp);
       expect(blocked.status).toBe(429);
       expect(Number(blocked.headers["retry-after"])).toBeGreaterThan(0);
+    });
+
+    // X-RateLimit-Remaining reports the per-email bucket (mounted last), so it
+    // shows directly whether a login was counted against the account.
+    it("counts only failed logins against the per-email bucket", async () => {
+      const u = await user();
+      const full = String(LOGIN_POLICIES.email.limit);
+
+      for (let i = 0; i < 3; i++) {
+        const ok = await login({ email: u.email, password: PASSWORD }, limitedApp);
+        expect(ok.status).toBe(200);
+        expect(ok.headers["x-ratelimit-remaining"]).toBe(full);
+      }
+
+      const failed = await login({ email: u.email, password: "wrong password" }, limitedApp);
+      expect(failed.status).toBe(401);
+      expect(failed.headers["x-ratelimit-remaining"]).toBe(String(LOGIN_POLICIES.email.limit - 1));
     });
   });
 
