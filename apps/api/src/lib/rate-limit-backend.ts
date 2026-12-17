@@ -15,7 +15,15 @@ export interface RateLimitDecision {
 
 export interface RateLimitBackend {
   readonly kind: "upstash" | "memory";
+  /** Consumes one unit from the bucket and says whether the request may pass. */
   check(key: string): Promise<RateLimitDecision>;
+  /**
+   * Returns one unit that an earlier, allowed `check` consumed, for limiters
+   * that should count only some outcomes (login counts failures only). Never
+   * credits a bucket above its limit. The decision reports the bucket after the
+   * refund; its `allowed` is always true and carries no meaning.
+   */
+  refund(key: string): Promise<RateLimitDecision>;
 }
 
 export interface RateLimitPolicy {
@@ -35,7 +43,8 @@ export interface UpstashLimitResult {
 }
 
 export interface UpstashLimiter {
-  limit(key: string): Promise<UpstashLimitResult>;
+  /** `rate` is the units to consume; a negative rate refunds them. */
+  limit(key: string, options?: { rate?: number }): Promise<UpstashLimitResult>;
 }
 
 /**
@@ -83,6 +92,15 @@ export function upstashBackend(policy: RateLimitPolicy, limiter?: UpstashLimiter
     async check(key) {
       return toDecision(await client.limit(key));
     },
+    async refund(key) {
+      // A negative rate is Upstash's refund: the sliding-window script skips
+      // the limit check and INCRBYs the current window by -1. If the window
+      // rolled over between check and refund, the current window can dip to -1
+      // and report one more than the limit; clamp so a header never claims
+      // more budget than the policy allows.
+      const decision = toDecision(await client.limit(key, { rate: -1 }));
+      return { ...decision, allowed: true, remaining: Math.min(decision.limit, decision.remaining) };
+    },
   };
 }
 
@@ -117,17 +135,31 @@ export function memoryBackend(policy: RateLimitPolicy): RateLimitBackend {
       }
 
       bucket.count += 1;
-      const allowed = bucket.count <= policy.limit;
+      return decide(bucket, now);
+    },
+    async refund(key) {
+      const now = Date.now();
+      const bucket = buckets.get(key);
 
-      return {
-        allowed,
-        limit: policy.limit,
-        remaining: Math.max(0, policy.limit - bucket.count),
-        resetAt: bucket.resetAt,
-        retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
-      };
+      // Window already over: the unit expired with it, nothing to give back.
+      if (!bucket || bucket.resetAt <= now) {
+        return decide({ count: 0, resetAt: now + windowMs }, now);
+      }
+
+      bucket.count = Math.max(0, bucket.count - 1);
+      return { ...decide(bucket, now), allowed: true };
     },
   };
+
+  function decide(bucket: { count: number; resetAt: number }, now: number): RateLimitDecision {
+    return {
+      allowed: bucket.count <= policy.limit,
+      limit: policy.limit,
+      remaining: Math.max(0, policy.limit - bucket.count),
+      resetAt: bucket.resetAt,
+      retryAfterSeconds: Math.max(1, Math.ceil((bucket.resetAt - now) / 1000)),
+    };
+  }
 }
 
 export function createBackend(policy: RateLimitPolicy): RateLimitBackend {
