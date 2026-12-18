@@ -7,9 +7,12 @@ import {
   createRateLimiter,
   loginEmailIpKey,
   loginEmailKey,
+  refundRateLimits,
 } from "../../src/api/middlewares/rate-limiter.js";
 import { publicErrorHandler } from "../../src/api/middlewares/errors/index.js";
 import { requestContext } from "../../src/api/middlewares/request-context.js";
+import { asyncHandler } from "../../src/lib/async-handler.js";
+import { UnauthorizedError } from "../../src/lib/errors.js";
 import { type RateLimitBackend, memoryBackend } from "../../src/lib/rate-limit-backend.js";
 
 /**
@@ -100,11 +103,20 @@ describe("rate limiter", () => {
   });
 });
 
-// The two login buckets, mounted the way the route will mount them: the tight
-// email+IP bucket first, then the looser account-wide one.
-function loginApp(emailIpLimit: number, emailLimit: number): Express {
+const CORRECT = "correct password";
+
+// The two login buckets, mounted the way routes/v1/auth.ts mounts them: the
+// tight email+IP bucket first, then the looser account-wide one, which counts
+// failures only. The handler stands in for login(): CORRECT succeeds and
+// refunds, anything else is a 401.
+function loginApp(emailIpLimit: number, emailLimit: number, accountBackend?: RateLimitBackend): Express {
   const emailIp = { name: `t-ip-${Math.random()}`, limit: emailIpLimit, windowSeconds: 60 };
-  const account = { name: `t-acct-${Math.random()}`, limit: emailLimit, windowSeconds: 60 };
+  const account = {
+    name: `t-acct-${Math.random()}`,
+    limit: emailLimit,
+    windowSeconds: 60,
+    refundOnSuccess: LOGIN_POLICIES.email.refundOnSuccess,
+  };
   const app = express();
   // So X-Forwarded-For stands in for a rotating source address, as it does in
   // app.ts (trust proxy 1).
@@ -114,15 +126,20 @@ function loginApp(emailIpLimit: number, emailLimit: number): Express {
   app.post(
     "/login",
     createRateLimiter({ ...emailIp, keyBy: loginEmailIpKey, backend: memoryBackend(emailIp) }),
-    createRateLimiter({ ...account, keyBy: loginEmailKey, backend: memoryBackend(account) }),
-    (_req, res) => res.json({ ok: true })
+    createRateLimiter({ ...account, keyBy: loginEmailKey, backend: accountBackend ?? memoryBackend(account) }),
+    asyncHandler(async (req, res) => {
+      if ((req.body as { password?: unknown }).password !== CORRECT) throw new UnauthorizedError("Invalid");
+      await refundRateLimits(req);
+      res.json({ ok: true });
+    })
   );
   app.use(publicErrorHandler);
   return app;
 }
 
-const attempt = (app: Express, email: string, ip: string) =>
-  request(app).post("/login").set("X-Forwarded-For", ip).send({ email });
+/** A wrong guess unless a password is given. */
+const attempt = (app: Express, email: string, ip: string, password = "wrong guess") =>
+  request(app).post("/login").set("X-Forwarded-For", ip).send({ email, password });
 
 const fakeReq = (ip: string, email: string) => ({ ip, body: { email } }) as unknown as Request;
 
@@ -134,7 +151,7 @@ describe("login throttling", () => {
     const app = loginApp(2, 3);
 
     for (const ip of ["9.0.0.1", "9.0.0.2", "9.0.0.3"]) {
-      expect((await attempt(app, "ada@ecx.test", ip)).status).toBe(200);
+      expect((await attempt(app, "ada@ecx.test", ip)).status).toBe(401);
     }
 
     const fourth = await attempt(app, "ada@ecx.test", "9.0.0.4");
@@ -147,25 +164,94 @@ describe("login throttling", () => {
     const app = loginApp(2, 10);
 
     for (let i = 0; i < 2; i++) {
-      expect((await attempt(app, "ada@ecx.test", "9.1.0.1")).status).toBe(200);
+      expect((await attempt(app, "ada@ecx.test", "9.1.0.1")).status).toBe(401);
     }
     expect((await attempt(app, "ada@ecx.test", "9.1.0.1")).status).toBe(429);
 
     // The same person from another network still gets in: the rejections above
     // never reached the account bucket.
-    expect((await attempt(app, "ada@ecx.test", "9.1.0.2")).status).toBe(200);
+    expect((await attempt(app, "ada@ecx.test", "9.1.0.2", CORRECT)).status).toBe(200);
   });
 
   it("keeps the account ceiling per account rather than global", async () => {
     const app = loginApp(2, 2);
 
     for (const ip of ["9.2.0.1", "9.2.0.2"]) {
-      expect((await attempt(app, "ada@ecx.test", ip)).status).toBe(200);
+      expect((await attempt(app, "ada@ecx.test", ip)).status).toBe(401);
     }
     expect((await attempt(app, "ada@ecx.test", "9.2.0.3")).status).toBe(429);
 
     // Nobody else is locked out by one account being hammered.
-    expect((await attempt(app, "chi@ecx.test", "9.2.0.4")).status).toBe(200);
+    expect((await attempt(app, "chi@ecx.test", "9.2.0.4", CORRECT)).status).toBe(200);
+  });
+
+  // The point of refundOnSuccess: the account bucket is a cap on GUESSES, so
+  // the owner signing in, from as many devices as they like, never spends it.
+  it("never spends the account budget on successful logins", async () => {
+    const app = loginApp(5, 2);
+
+    for (let i = 0; i < 6; i++) {
+      const res = await attempt(app, "ada@ecx.test", `9.3.0.${i}`, CORRECT);
+      expect(res.status, `login ${i + 1}`).toBe(200);
+      // The header reports the account bucket after the refund: untouched.
+      expect(res.headers["x-ratelimit-remaining"]).toBe("2");
+    }
+
+    // The full budget is still there for failures, and still enforced.
+    for (const ip of ["9.3.1.1", "9.3.1.2"]) {
+      expect((await attempt(app, "ada@ecx.test", ip)).status).toBe(401);
+    }
+    expect((await attempt(app, "ada@ecx.test", "9.3.1.3")).status).toBe(429);
+  });
+
+  it("still counts failures interleaved with successes", async () => {
+    const app = loginApp(10, 2);
+
+    expect((await attempt(app, "ada@ecx.test", "9.4.0.1")).status).toBe(401);
+    expect((await attempt(app, "ada@ecx.test", "9.4.0.2", CORRECT)).status).toBe(200);
+    expect((await attempt(app, "ada@ecx.test", "9.4.0.3")).status).toBe(401);
+
+    // A success refunds only its own unit; it does not wipe earlier failures.
+    expect((await attempt(app, "ada@ecx.test", "9.4.0.4")).status).toBe(429);
+  });
+
+  // The known cost, pinned so nobody "fixes" it by checking the password
+  // first: a full bucket refuses the right password too, or a 200-vs-429
+  // difference would tell a guesser when they had it right.
+  it("refuses even the correct password once failures have filled the bucket", async () => {
+    const app = loginApp(10, 2);
+
+    for (const ip of ["9.6.0.1", "9.6.0.2"]) {
+      expect((await attempt(app, "ada@ecx.test", ip)).status).toBe(401);
+    }
+
+    expect((await attempt(app, "ada@ecx.test", "9.6.0.3", CORRECT)).status).toBe(429);
+  });
+
+  it("lets the login succeed, still counted, when the refund itself fails", async () => {
+    const policy = { name: `t-refund-${Math.random()}`, limit: 2, windowSeconds: 60 };
+    const real = memoryBackend(policy);
+    const refundFails: RateLimitBackend = {
+      kind: "memory",
+      check: (key) => real.check(key),
+      refund: async () => {
+        throw new Error("redis unreachable");
+      },
+    };
+    const app = loginApp(10, 2, refundFails);
+
+    const ok = await attempt(app, "ada@ecx.test", "9.7.0.1", CORRECT);
+    expect(ok.status).toBe(200);
+    expect(ok.headers["x-ratelimit-remaining"]).toBe("1");
+
+    // The unit was not given back, so one failure now fills the bucket.
+    expect((await attempt(app, "ada@ecx.test", "9.7.0.2")).status).toBe(401);
+    expect((await attempt(app, "ada@ecx.test", "9.7.0.3")).status).toBe(429);
+  });
+
+  it("ships the account bucket counting failures only, and the email+IP bucket counting everything", () => {
+    expect(LOGIN_POLICIES.email.refundOnSuccess).toBe(true);
+    expect(LOGIN_POLICIES.emailAndIp).not.toHaveProperty("refundOnSuccess");
   });
 
   it("derives the account key from the address alone, so changing IP cannot dodge it", () => {
@@ -192,6 +278,9 @@ describe("login throttling", () => {
 const brokenBackend = (): RateLimitBackend => ({
   kind: "memory",
   check: async () => {
+    throw new Error("redis unreachable");
+  },
+  refund: async () => {
     throw new Error("redis unreachable");
   },
 });
@@ -251,5 +340,112 @@ describe("backend failure", () => {
     expect(DISPATCH_POLICY.failOpen).toBe(true);
     expect(LOGIN_POLICIES.emailAndIp).not.toHaveProperty("failOpen");
     expect(LOGIN_POLICIES.email).not.toHaveProperty("failOpen");
+  });
+});
+
+// A backend that records refunds, so the bookkeeping is observable directly.
+function countingBackend(policy: { name: string; limit: number; windowSeconds: number }) {
+  const real = memoryBackend(policy);
+  const refunded: string[] = [];
+  const backend: RateLimitBackend = {
+    kind: "memory",
+    check: (key) => real.check(key),
+    refund: (key) => {
+      refunded.push(key);
+      return real.refund(key);
+    },
+  };
+  return { backend, refunded };
+}
+
+function refundApp(options: {
+  backend: RateLimitBackend;
+  keyBy?: Parameters<typeof createRateLimiter>[0]["keyBy"];
+  refundOnSuccess?: boolean;
+  failOpen?: boolean;
+  refundCalls?: number;
+}): Express {
+  const policy = { name: `t-rf-${Math.random()}`, limit: 5, windowSeconds: 60 };
+  const app = express();
+  app.use(requestContext);
+  app.use(express.json());
+  app.post(
+    "/go",
+    createRateLimiter({
+      ...policy,
+      keyBy: options.keyBy ?? (() => "one-bucket"),
+      backend: options.backend,
+      refundOnSuccess: options.refundOnSuccess ?? true,
+      failOpen: options.failOpen,
+    }),
+    asyncHandler(async (req, res) => {
+      for (let i = 0; i < (options.refundCalls ?? 1); i++) await refundRateLimits(req);
+      res.json({ ok: true });
+    })
+  );
+  app.use(publicErrorHandler);
+  return app;
+}
+
+describe("refundRateLimits", () => {
+  const policy = { name: "t-rf", limit: 5, windowSeconds: 60 };
+
+  it("refunds once per request however many times it is called", async () => {
+    const { backend, refunded } = countingBackend(policy);
+
+    await request(refundApp({ backend, refundCalls: 3 })).post("/go").send({});
+
+    expect(refunded).toHaveLength(1);
+  });
+
+  it("refunds only on limiters that opted in", async () => {
+    const { backend, refunded } = countingBackend(policy);
+
+    const res = await request(refundApp({ backend, refundOnSuccess: false })).post("/go").send({});
+
+    expect(res.headers["x-ratelimit-remaining"]).toBe("4");
+    expect(refunded).toEqual([]);
+  });
+
+  it("refunds into the bucket the request was counted in", async () => {
+    const { backend, refunded } = countingBackend(policy);
+
+    await request(refundApp({ backend, keyBy: () => "ada@ecx.test" })).post("/go").send({});
+
+    expect(refunded).toHaveLength(1);
+    expect(refunded[0]).toMatch(/:ada@ecx\.test$/);
+  });
+
+  // Nothing was taken, so nothing may be handed back: a refund here would
+  // credit the bucket for a request it never counted.
+  it("refunds nothing for a request that skipped limiting or failed open", async () => {
+    const skipped = countingBackend(policy);
+    await request(refundApp({ backend: skipped.backend, keyBy: () => null })).post("/go").send({});
+    expect(skipped.refunded).toEqual([]);
+
+    const refunded: string[] = [];
+    const down: RateLimitBackend = {
+      ...brokenBackend(),
+      refund: async (key) => {
+        refunded.push(key);
+        return memoryBackend(policy).refund(key);
+      },
+    };
+    const res = await request(refundApp({ backend: down, failOpen: true })).post("/go").send({});
+    expect(res.status).toBe(200);
+    expect(refunded).toEqual([]);
+  });
+
+  it("is a no-op on a request no limiter touched", async () => {
+    const app = express();
+    app.post(
+      "/go",
+      asyncHandler(async (req, res) => {
+        await refundRateLimits(req);
+        res.json({ ok: true });
+      })
+    );
+
+    expect((await request(app).post("/go")).status).toBe(200);
   });
 });
