@@ -2,7 +2,6 @@ import { Router } from "express";
 import { env } from "../../../config/env.js";
 import { db } from "../../../db/index.js";
 import { qstashChunkPublisher, sdkQStashApi } from "../../../services/campaigns/adapters/qstash.js";
-import { formatSender } from "../../../services/campaigns/test-send.js";
 import { createBatchEmailSender } from "../../../services/email/index.js";
 import type { ChunkFailedDeps } from "../../../services/queue/chunk-failed.js";
 import type { SendChunkDeps } from "../../../services/queue/send-chunk.js";
@@ -39,7 +38,7 @@ export interface InternalJobsRouterOptions {
 export const defaultSendChunkDeps = (): SendChunkDeps => ({
   db,
   sender: createBatchEmailSender(),
-  from: formatSender(env.DEFAULT_SENDER_NAME, env.DEFAULT_SENDER_EMAIL),
+  senderDefaults: { name: env.DEFAULT_SENDER_NAME, email: env.DEFAULT_SENDER_EMAIL },
   appBaseUrl: env.APP_BASE_URL,
 });
 

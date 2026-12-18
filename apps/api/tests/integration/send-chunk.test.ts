@@ -32,7 +32,7 @@ describe.skipIf(!available)("send-chunk handler against real Postgres", () => {
         sendChunk: {
           db,
           sender,
-          from: '"ECX 7.0 Team" <noreply@ecx.com.ng>',
+          senderDefaults: { name: "ECX 7.0 Team", email: "noreply@ecx.com.ng" },
           appBaseUrl: env.APP_BASE_URL,
           sleep: async () => {},
         },
@@ -118,6 +118,54 @@ describe.skipIf(!available)("send-chunk handler against real Postgres", () => {
     const rows = await recipients(c.id);
     expect(rows.every((r) => r.status === "SENT" && r.resend_message_id)).toBe(true);
     expect(await counters(c.id)).toMatchObject({ sent_count: 3, failed_count: 0 });
+  });
+
+  describe("sender", () => {
+    it("sends from the campaign's own sender and reply-to when it has them", async () => {
+      const sender = new MockBatchEmailSender();
+      const c = await queuedChunk(2);
+      await f.sql`
+        update campaigns
+        set from_name = 'ECX Interviews Desk', from_email = 'interviews@ecx.com.ng', reply_to_email = 'coordinator@gmail.com'
+        where id = ${c.id}
+      `;
+
+      expect((await deliver(appWith(sender), c.body)).status).toBe(200);
+
+      for (const email of sender.calls[0]!.emails) {
+        expect(email.from).toBe('"ECX Interviews Desk" <interviews@ecx.com.ng>');
+        expect(email.replyTo).toBe("coordinator@gmail.com");
+      }
+    });
+
+    it("falls back to the default sender, and to no reply-to, when the campaign and track set none", async () => {
+      const sender = new MockBatchEmailSender();
+      const c = await queuedChunk(1);
+
+      expect((await deliver(appWith(sender), c.body)).status).toBe(200);
+
+      const email = sender.calls[0]!.emails[0]!;
+      expect(email.from).toBe('"ECX 7.0 Team" <noreply@ecx.com.ng>');
+      expect(email.replyTo).toBeUndefined();
+    });
+
+    it("uses the track's default reply-to when the campaign leaves reply-to unset", async () => {
+      const sender = new MockBatchEmailSender();
+      const c = await queuedChunk(1);
+      await f.sql`update tracks set default_reply_to = 'track-desk@ecx.com.ng' where id = ${f.ids.trackA}`;
+      try {
+        // Only the name is the campaign's own: the address stays the default.
+        await f.sql`update campaigns set from_name = 'Admissions' where id = ${c.id}`;
+
+        expect((await deliver(appWith(sender), c.body)).status).toBe(200);
+
+        const email = sender.calls[0]!.emails[0]!;
+        expect(email.from).toBe('"Admissions" <noreply@ecx.com.ng>');
+        expect(email.replyTo).toBe("track-desk@ecx.com.ng");
+      } finally {
+        await f.sql`update tracks set default_reply_to = null where id = ${f.ids.trackA}`;
+      }
+    });
   });
 
   it("acknowledges a duplicate delivery of a SENT chunk without calling Resend", async () => {
