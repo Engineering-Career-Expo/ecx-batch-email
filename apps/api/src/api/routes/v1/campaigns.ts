@@ -75,12 +75,40 @@ const recipientsQuery = z
 
 const name = z.string().trim().min(1).max(200);
 
+/**
+ * An optional sender field. Omitted, null or blank all mean "use the default",
+ * so a form can send its empty inputs as "" without tripping validation.
+ */
+const optionalSenderField = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? null : value),
+    schema.nullable().default(null)
+  );
+
+/**
+ * Lower-casing for the DB check happens in the service. RFC 5321 caps a path
+ * at 256 octets including the angle brackets, so 254 for the address itself.
+ */
+const senderEmail = z.string().trim().max(254).email();
+
 const createBody = z
   .object({
     name,
     templateId: z.string().uuid(),
     // Omitted or null: an untracked, cross-cutting campaign (ADMIN/CHAIRPERSON only).
     trackId: z.string().uuid().nullable().default(null),
+    // Omitted: DEFAULT_SENDER_NAME / DEFAULT_SENDER_EMAIL apply.
+    fromName: optionalSenderField(
+      z
+        .string()
+        .trim()
+        .max(100)
+        // The name goes into the From header: a CR/LF there is header injection.
+        .refine((value) => !/[\u0000-\u001f\u007f]/.test(value), "must not contain control characters")
+    ),
+    fromEmail: optionalSenderField(senderEmail),
+    // Omitted: the track's default reply-to, if it has one.
+    replyToEmail: optionalSenderField(senderEmail),
   })
   .strict();
 
@@ -145,7 +173,13 @@ export function createCampaignsRouter(options: V1RouterOptions): Router {
     ...authorize("campaign:write", (req) => (req.body as z.infer<typeof createBody>).trackId),
     asyncHandler(async (req, res) => {
       const body = req.body as z.infer<typeof createBody>;
-      const campaign = await createCampaign(deps.db, currentUser(req), body, req.log);
+      const campaign = await createCampaign(
+        deps.db,
+        currentUser(req),
+        body,
+        { allowedSenderDomains: deps.settings.allowedSenderDomains },
+        req.log
+      );
       res.status(201).json({ campaign });
     })
   );
