@@ -14,6 +14,7 @@ import {
 import type { Database } from "../campaigns/ports.js";
 import type { ChunkStatus } from "../campaigns/queries.js";
 import type { BatchEmailSender, ResendBatchEmailItem } from "../email/types.js";
+import { resolveSender, type SenderDefaults } from "../email/sender.js";
 import { chunkIdempotencyKey } from "../email/batch-adapter.js";
 import { freezeSendSet, type FrozenRecipient } from "../ingestion/suppression-guard.js";
 import { renderChunk } from "../templates/index.js";
@@ -55,8 +56,11 @@ export interface SendChunkInput {
 export interface SendChunkDeps {
   db: Database;
   sender: BatchEmailSender;
-  /** RFC 5322 sender for every campaign email. */
-  from: string;
+  /**
+   * DEFAULT_SENDER_NAME / DEFAULT_SENDER_EMAIL. Used only where the campaign
+   * leaves its own from_name / from_email NULL (services/email/sender.ts).
+   */
+  senderDefaults: SenderDefaults;
   /** Public origin the unsubscribe links point at (APP_BASE_URL). */
   appBaseUrl: string;
   /** Epoch ms. Injected for tests. */
@@ -137,6 +141,7 @@ export async function sendChunk(input: SendChunkInput, deps: SendChunkDeps, log:
   }
 
   // Step 7: render.
+  const sender = resolveSender(context, context.trackReplyTo, deps.senderDefaults);
   let emails: ResendBatchEmailItem[];
   try {
     emails = renderChunk(
@@ -144,8 +149,8 @@ export async function sendChunk(input: SendChunkInput, deps: SendChunkDeps, log:
       frozen.eligibleRecipients.map(toRecipientData),
       {
         campaignId: input.campaignId,
-        from: deps.from,
-        replyTo: context.replyTo,
+        from: sender.from,
+        replyTo: sender.replyTo,
         brand: { trackName: context.trackName, primaryColor: context.brandPrimaryColor, logoUrl: context.logoUrl },
         unsubscribeUrl: createUnsubscribeUrlBuilder(input.campaignId, deps.appBaseUrl),
         now: claimed.firstAttemptAt,
@@ -239,7 +244,10 @@ async function loadContext(db: Database, chunkId: string) {
       trackName: tracks.name,
       brandPrimaryColor: tracks.brandPrimaryColor,
       logoUrl: tracks.logoUrl,
-      replyTo: tracks.defaultReplyTo,
+      fromName: campaigns.fromName,
+      fromEmail: campaigns.fromEmail,
+      replyToEmail: campaigns.replyToEmail,
+      trackReplyTo: tracks.defaultReplyTo,
     })
     .from(dispatchChunks)
     .innerJoin(campaigns, eq(campaigns.id, dispatchChunks.campaignId))

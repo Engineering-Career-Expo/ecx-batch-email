@@ -5,6 +5,7 @@ import { env } from "../../config/env.js";
 import { campaignRecipients, campaigns, templateVersions, tracks } from "../../db/schema.js";
 import { ConflictError, NotFoundError, PublicError } from "../../lib/errors.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
+import { formatSender } from "../email/sender.js";
 import { renderChunk } from "../templates/index.js";
 import type { BrandContext, TemplateVersion } from "../templates/types.js";
 import { createUnsubscribeUrlBuilder } from "../templates/unsubscribe.js";
@@ -35,15 +36,8 @@ export interface TestSendResult {
   sentAt: string;
 }
 
-/**
- * RFC 5322 "From". The display name is always quoted: the default
- * "ECX 7.0 Team" contains ".", a special character that is invalid unquoted.
- */
-export function formatSender(name: string, email: string): string {
-  const cleaned = name.replace(/[\r\n]+/g, " ").trim();
-  if (cleaned === "") return email;
-  return `"${cleaned.replace(/["\\]/g, (c) => `\\${c}`)}" <${email}>`;
-}
+/** Moved to services/email/sender.ts, the one place that resolves a campaign's sender. */
+export { formatSender };
 
 export interface TestSendKeyParts {
   campaignId: string;
