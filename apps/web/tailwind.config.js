@@ -1,3 +1,5 @@
+const { fontFamily } = require("tailwindcss/defaultTheme")
+
 /** @type {import('tailwindcss').Config} */
 export default {
   darkMode: ["class"],
@@ -14,7 +16,16 @@ export default {
       },
     },
     extend: {
+      fontFamily: {
+        sans: ["Outfit Variable", ...fontFamily.sans],
+      },
       colors: {
+        ecx: {
+          blue: "#36a9f5",
+          yellow: "#f7a92b",
+          red: "#f44137",
+          navy: "#0b1426",
+        },
         border: "hsl(var(--border))",
         input: "hsl(var(--input))",
         ring: "hsl(var(--ring))",
