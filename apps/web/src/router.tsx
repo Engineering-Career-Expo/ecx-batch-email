@@ -3,6 +3,7 @@ import { AppLayout } from "@/components/layout/app-layout";
 import { ProtectedRoute } from "@/components/layout/protected-route";
 import { CampaignsPage } from "@/pages/campaigns-page";
 import { LoginPage } from "@/pages/login-page";
+import { NewCampaignPage } from "@/pages/new-campaign-page";
 import { PlaceholderPage } from "@/pages/placeholder-page";
 
 export const router = createBrowserRouter([
@@ -15,10 +16,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="/campaigns" replace /> },
           { path: "campaigns", element: <CampaignsPage /> },
-          {
-            path: "campaigns/new",
-            element: <PlaceholderPage title="New campaign" description="The campaign form will show here." />,
-          },
+          { path: "campaigns/new", element: <NewCampaignPage /> },
           {
             path: "campaigns/:campaignId",
             element: <PlaceholderPage title="Campaign" description="Campaign details will show here." />,
