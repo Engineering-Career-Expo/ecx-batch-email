@@ -1,7 +1,15 @@
 import { NavLink, Outlet, useNavigate } from "react-router";
-import { Ban, LogOut, Mails } from "lucide-react";
+import { Ban, ChevronDown, LogOut, Mails } from "lucide-react";
 import ecxMark from "@/assets/ecx-mark.png";
-import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { UserAvatar } from "@/components/user-avatar";
 import { roleLabels, useCurrentUser, useLogout } from "@/hooks/use-auth";
 import { Sidebar, SidebarToggle, useSidebarCollapsed, type NavItem } from "@/components/layout/sidebar";
 import { cn } from "@/lib/utils";
@@ -10,15 +18,6 @@ const links: NavItem[] = [
   { to: "/campaigns", label: "Campaigns", icon: Mails },
   { to: "/suppression", label: "Suppression", icon: Ban },
 ];
-
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]!.toUpperCase())
-    .join("");
-}
 
 export function AppLayout() {
   const [collapsed, toggleSidebar] = useSidebarCollapsed();
@@ -44,31 +43,38 @@ export function AppLayout() {
                 Welcome back,{" "}
                 <span className="font-semibold text-slate-900">{user.fullName.split(" ")[0]}</span> 👋
               </p>
-              <div className="ml-auto flex min-w-0 items-center gap-2.5 sm:gap-3">
-                <span
-                  aria-hidden
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-ecx-blue to-primary text-sm font-semibold text-white"
-                >
-                  {initials(user.fullName)}
-                </span>
-                <div className="min-w-0 leading-tight">
-                  <p className="max-w-[9rem] truncate text-sm font-semibold sm:max-w-[14rem]">
-                    {user.fullName}
-                  </p>
-                  <p className="text-xs font-medium text-ecx-red">{roleLabels[user.role]}</p>
-                </div>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  onClick={onLogout}
-                  disabled={logout.isPending}
-                  aria-label="Log out"
-                  title="Log out"
-                  className="h-10 w-10 shrink-0 rounded-full bg-white"
-                >
-                  <LogOut />
-                </Button>
-              </div>
+              <DropdownMenu>
+                <DropdownMenuTrigger className="ml-auto flex min-w-0 items-center gap-2.5 rounded-full border border-slate-200 bg-white py-1 pl-1 pr-3 text-left shadow-sm transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 data-[state=open]:bg-slate-50">
+                  <UserAvatar seed={user.email} className="h-9 w-9" />
+                  <span className="min-w-0 leading-tight">
+                    <span className="block max-w-[8rem] truncate text-sm font-semibold sm:max-w-[12rem]">
+                      {user.fullName}
+                    </span>
+                    <span className="block text-xs font-medium text-ecx-red">
+                      {roleLabels[user.role]}
+                    </span>
+                  </span>
+                  <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-64 rounded-2xl p-2">
+                  <DropdownMenuLabel className="flex items-center gap-3 font-normal">
+                    <UserAvatar seed={user.email} className="h-10 w-10" />
+                    <span className="min-w-0">
+                      <span className="block truncate font-semibold">{user.fullName}</span>
+                      <span className="block truncate text-xs text-slate-500">{user.email}</span>
+                    </span>
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={onLogout}
+                    disabled={logout.isPending}
+                    className="rounded-xl px-3 py-2.5 font-medium text-ecx-red focus:bg-ecx-red/10 focus:text-ecx-red"
+                  >
+                    <LogOut />
+                    Log out
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </>
           )}
         </header>
