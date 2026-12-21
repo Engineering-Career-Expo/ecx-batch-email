@@ -88,7 +88,7 @@ export function Sidebar({ links, collapsed }: { links: NavItem[]; collapsed: boo
           Menu
         </p>
       )}
-      <nav className={cn("space-y-3", collapsed ? "mt-8 flex flex-col items-center" : "mt-3")}>
+      <nav className={cn("space-y-4", collapsed ? "mt-8 flex flex-col items-center" : "mt-3")}>
         {links.map(({ to, label, icon: Icon }) =>
           collapsed ? (
             <NavLink
@@ -100,12 +100,16 @@ export function Sidebar({ links, collapsed }: { links: NavItem[]; collapsed: boo
                   "group relative flex h-12 w-12 items-center justify-center rounded-2xl transition-colors",
                   isActive
                     ? "bg-primary text-white shadow-lg shadow-primary/30"
-                    : "text-white/60 hover:bg-white/10 hover:text-white",
+                    : "bg-white/5 text-white/60 hover:bg-white/10 hover:text-white",
                 )
               }
             >
               <Icon className="h-5 w-5" />
-              <span className="pointer-events-none absolute left-full ml-4 whitespace-nowrap rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-ecx-navy opacity-0 shadow-lg transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
+              <span
+                role="tooltip"
+                className="pointer-events-none absolute left-full top-1/2 ml-8 -translate-x-1 -translate-y-1/2 whitespace-nowrap rounded-lg bg-ecx-navy px-3 py-1.5 text-xs font-medium text-white opacity-0 shadow-xl shadow-slate-900/20 transition-all duration-150 group-hover:translate-x-0 group-hover:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:opacity-100"
+              >
+                <span className="absolute -left-1 top-1/2 h-2 w-2 -translate-y-1/2 rotate-45 rounded-[1px] bg-ecx-navy" />
                 {label}
               </span>
             </NavLink>
