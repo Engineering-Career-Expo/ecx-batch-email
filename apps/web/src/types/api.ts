@@ -271,3 +271,30 @@ export interface CreateCampaignInput {
   fromEmail?: string;
   replyToEmail?: string;
 }
+
+export type SuppressionReason = "HARD_BOUNCE" | "COMPLAINT" | "UNSUBSCRIBE" | "MANUAL";
+
+export type SuppressionStatusFilter = "active" | "removed" | "all";
+
+export interface SuppressionItem {
+  id: string;
+  email: string;
+  reason: SuppressionReason;
+  bounceSubtype: string | null;
+  notes: string | null;
+  sourceCampaignId: string | null;
+  createdAt: string;
+  createdBy: { id: string; fullName: string } | null;
+  removedAt: string | null;
+  removedBy: { id: string; fullName: string } | null;
+}
+
+export interface AddSuppressionInput {
+  email: string;
+  note?: string;
+}
+
+export interface AddSuppressionResult {
+  created: boolean;
+  item: SuppressionItem;
+}
