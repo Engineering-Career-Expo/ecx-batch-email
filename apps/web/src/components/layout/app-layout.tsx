@@ -1,7 +1,7 @@
 import { NavLink, Outlet } from "react-router";
 import { Ban, Mails } from "lucide-react";
 import ecxMark from "@/assets/ecx-mark.png";
-import { Sidebar, type NavItem } from "@/components/layout/sidebar";
+import { Sidebar, SidebarToggle, useSidebarCollapsed, type NavItem } from "@/components/layout/sidebar";
 import { cn } from "@/lib/utils";
 
 const links: NavItem[] = [
@@ -10,15 +10,18 @@ const links: NavItem[] = [
 ];
 
 export function AppLayout() {
+  const [collapsed, toggleSidebar] = useSidebarCollapsed();
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex lg:bg-ecx-navy">
-      <Sidebar links={links} />
+      <Sidebar links={links} collapsed={collapsed} />
 
       <div className="bg-grid min-h-screen min-w-0 flex-1 bg-slate-50 lg:my-3 lg:mr-3 lg:min-h-[calc(100vh-1.5rem)] lg:rounded-[28px]">
-        <header className="flex items-center gap-3 px-4 pt-5 sm:px-8 lg:pt-7">
+        <header className="mx-auto flex h-20 max-w-6xl items-center gap-4 px-4 sm:px-8">
           <img src={ecxMark} alt="ECX" className="h-6 w-auto lg:hidden" />
+          <SidebarToggle collapsed={collapsed} onToggle={toggleSidebar} />
         </header>
-        <main className="mx-auto max-w-6xl px-4 pb-32 pt-8 sm:px-8 lg:pb-10">
+        <main className="mx-auto max-w-6xl px-4 pb-32 pt-6 sm:px-8 lg:pb-10">
           <Outlet />
         </main>
       </div>

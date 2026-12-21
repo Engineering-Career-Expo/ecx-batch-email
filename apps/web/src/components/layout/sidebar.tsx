@@ -28,7 +28,7 @@ function writeCollapsed(value: boolean) {
   }
 }
 
-export function Sidebar({ links }: { links: NavItem[] }) {
+export function useSidebarCollapsed() {
   const [collapsed, setCollapsed] = useState(readCollapsed);
 
   function toggle() {
@@ -38,31 +38,40 @@ export function Sidebar({ links }: { links: NavItem[] }) {
     });
   }
 
-  const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
+  return [collapsed, toggle] as const;
+}
 
+export function SidebarToggle({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
+  const Icon = collapsed ? PanelLeftOpen : PanelLeftClose;
+  const label = collapsed ? "Expand sidebar" : "Collapse sidebar";
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-label={label}
+      aria-expanded={!collapsed}
+      title={label}
+      className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 shadow-sm transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 lg:flex"
+    >
+      <Icon className="h-[18px] w-[18px]" />
+    </button>
+  );
+}
+
+export function Sidebar({ links, collapsed }: { links: NavItem[]; collapsed: boolean }) {
   return (
     <aside
       className={cn(
-        "sticky top-0 z-20 hidden h-screen shrink-0 flex-col py-6 text-white transition-[width] duration-200 lg:flex",
+        "sticky top-0 z-20 hidden h-screen shrink-0 flex-col pb-6 pt-7 text-white transition-[width] duration-200 lg:flex",
         collapsed ? "w-24 items-center px-3" : "w-72 px-4",
       )}
     >
-      <button
-        type="button"
-        onClick={toggle}
-        aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-        aria-expanded={!collapsed}
-        className="absolute -right-3.5 top-9 flex h-7 w-7 items-center justify-center rounded-full border border-slate-200 bg-white text-ecx-navy shadow-md transition-colors hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-      >
-        <ToggleIcon className="h-3.5 w-3.5" />
-      </button>
-
       <NavLink
         to="/campaigns"
         aria-label="Batch Email home"
         className={cn(
-          "flex items-center gap-3 rounded-2xl py-2",
-          collapsed ? "h-12 w-12 justify-center bg-white/5" : "px-3",
+          "flex h-12 items-center gap-3 rounded-2xl",
+          collapsed ? "w-12 justify-center bg-white/5" : "px-3",
         )}
       >
         <img src={ecxMark} alt="ECX" className={cn("w-auto", collapsed ? "h-3.5" : "h-7")} />
@@ -75,11 +84,11 @@ export function Sidebar({ links }: { links: NavItem[] }) {
       </NavLink>
 
       {!collapsed && (
-        <p className="mt-10 px-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/40">
+        <p className="mt-8 px-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/40">
           Menu
         </p>
       )}
-      <nav className={cn("space-y-2", collapsed ? "mt-10 flex flex-col items-center" : "mt-3")}>
+      <nav className={cn("space-y-3", collapsed ? "mt-8 flex flex-col items-center" : "mt-3")}>
         {links.map(({ to, label, icon: Icon }) =>
           collapsed ? (
             <NavLink
