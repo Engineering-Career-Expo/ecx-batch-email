@@ -5,7 +5,10 @@ import type {
   CampaignStatus,
   CampaignSummary,
   CreateCampaignInput,
+  DispatchPreview,
+  DispatchResult,
   Paginated,
+  TestSendResult,
   UploadReport,
 } from "@/types/api";
 
@@ -18,6 +21,7 @@ export const campaignKeys = {
   all: ["campaigns"] as const,
   list: (filters: CampaignFilters) => ["campaigns", "list", filters] as const,
   detail: (id: string) => ["campaigns", "detail", id] as const,
+  dispatchPreview: (id: string) => ["campaigns", "detail", id, "dispatch-preview"] as const,
 };
 
 const PAGE_SIZE = 24;
@@ -90,5 +94,30 @@ export function useDeleteCampaign(id: string) {
       queryClient.removeQueries({ queryKey: campaignKeys.detail(id) });
       return queryClient.invalidateQueries({ queryKey: ["campaigns", "list"] });
     },
+  });
+}
+
+export function useDispatchPreview(id: string, enabled = true) {
+  return useQuery({
+    queryKey: campaignKeys.dispatchPreview(id),
+    queryFn: () => api.get<DispatchPreview>(`/campaigns/${id}/dispatch-preview`),
+    enabled,
+    staleTime: 0,
+  });
+}
+
+export function useTestSend(id: string) {
+  const invalidate = useInvalidateCampaign(id);
+  return useMutation({
+    mutationFn: () => api.post<TestSendResult>(`/campaigns/${id}/test-send`),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDispatchCampaign(id: string) {
+  const invalidate = useInvalidateCampaign(id);
+  return useMutation({
+    mutationFn: () => api.post<DispatchResult>(`/campaigns/${id}/dispatch`),
+    onSettled: invalidate,
   });
 }
