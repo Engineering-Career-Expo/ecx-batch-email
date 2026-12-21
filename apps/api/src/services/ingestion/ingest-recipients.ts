@@ -17,7 +17,7 @@ const MAX_ROW_ISSUES = 100;
 
 export type IngestionMode = 'append' | 'replace';
 
-export type IngestionErrorCode = 'NOT_FOUND' | 'NOT_DRAFT';
+export type IngestionErrorCode = 'NOT_FOUND' | 'NOT_DRAFT' | 'REPLACE_EMPTY';
 
 export class IngestionError extends Error {
   readonly code: IngestionErrorCode;
@@ -166,6 +166,7 @@ export async function ingestCampaignRecipients(
           );
       }
 
+      // 1. Sort parser rejects into invalid vs duplicate-in-file
       const issues: RowIssue[] = [];
       let rowsInvalid = 0;
       let rowsDuplicate = 0;
@@ -191,6 +192,7 @@ export async function ingestCampaignRecipients(
         }
       }
 
+      // 2. Check active suppression list (removed_at IS NULL)
       const candidateEmails = Array.from(
         new Set(parsed.validRows.map((r) => r.email.toLowerCase())),
       );
@@ -227,6 +229,7 @@ export async function ingestCampaignRecipients(
         return true;
       });
 
+      // 3. Insert non-suppressed rows, catching any already in this campaign
       const [{ maxPosition }] = await tx
         .select({
           maxPosition: sql<number>`coalesce(max(${campaignRecipients.position}), 0)`,
@@ -281,6 +284,13 @@ export async function ingestCampaignRecipients(
 
       const rowsValid = insertedEmails.size;
       const rowsTotal = parsed.totalRowsRead;
+      if (mode === 'replace' && rowsValid === 0) {
+        throw new IngestionError(
+          'REPLACE_EMPTY',
+          `Replace upload for campaign ${input.campaignId} produced 0 valid recipients; existing recipients preserved`,
+        );
+      }
+
       const { rowIssues, rowIssuesTruncated } = finalizeIssues(issues);
 
       if (rowsValid > 0) {
