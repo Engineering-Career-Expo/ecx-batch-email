@@ -5,7 +5,7 @@ import { CampaignPage } from "@/pages/campaign-page";
 import { CampaignsPage } from "@/pages/campaigns-page";
 import { LoginPage } from "@/pages/login-page";
 import { NewCampaignPage } from "@/pages/new-campaign-page";
-import { PlaceholderPage } from "@/pages/placeholder-page";
+import { SuppressionPage } from "@/pages/suppression-page";
 
 export const router = createBrowserRouter([
   { path: "/login", element: <LoginPage /> },
@@ -19,15 +19,7 @@ export const router = createBrowserRouter([
           { path: "campaigns", element: <CampaignsPage /> },
           { path: "campaigns/new", element: <NewCampaignPage /> },
           { path: "campaigns/:campaignId", element: <CampaignPage /> },
-          {
-            path: "suppression",
-            element: (
-              <PlaceholderPage
-                title="Suppression list"
-                description="Addresses that will never be emailed will show here."
-              />
-            ),
-          },
+          { path: "suppression", element: <SuppressionPage /> },
         ],
       },
     ],
