@@ -3,6 +3,9 @@ import { Link, useParams } from "react-router";
 import { AlertTriangle, ArrowLeft, SearchX } from "lucide-react";
 import { DispatchStartedNotice } from "@/components/campaign/dispatch-started-notice";
 import { DraftActions } from "@/components/campaign/draft-actions";
+import { NeedsAttention } from "@/components/campaign/needs-attention";
+import { ProgressPanel } from "@/components/campaign/progress-panel";
+import { RecipientList } from "@/components/campaign/recipient-list";
 import { RetryDispatchNotice } from "@/components/campaign/retry-dispatch-notice";
 import { SendPanel } from "@/components/campaign/send-panel";
 import { isTestCurrent, TestSendPanel } from "@/components/campaign/test-send-panel";
@@ -12,7 +15,7 @@ import { SectionCard } from "@/components/section-card";
 import { CampaignStatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { UserAvatar } from "@/components/user-avatar";
-import { useCampaign } from "@/hooks/use-campaigns";
+import { isLive, useCampaign } from "@/hooks/use-campaigns";
 import { useTracks } from "@/hooks/use-tracks";
 import { ApiError, getErrorMessage } from "@/lib/api";
 import { formatDate, formatNumber } from "@/lib/format";
@@ -85,8 +88,12 @@ export function CampaignPage() {
             <>
               <DispatchStartedNotice campaign={data} />
               <RetryDispatchNotice campaign={data} />
-              <SectionCard title="Progress">
-                <p className="text-sm text-slate-500">This campaign has been sent to {formatNumber(data.totalRecipients)} recipients.</p>
+              <SectionCard title="Progress" hint={isLive(data.status) ? <LiveHint /> : undefined}>
+                <ProgressPanel campaign={data} />
+              </SectionCard>
+              <NeedsAttention campaign={data} />
+              <SectionCard title="Recipients">
+                <RecipientList campaignId={data.id} live={isLive(data.status)} />
               </SectionCard>
             </>
           )}
@@ -94,6 +101,18 @@ export function CampaignPage() {
         <CampaignOverview campaign={data} track={track} />
       </div>
     </div>
+  );
+}
+
+function LiveHint() {
+  return (
+    <span className="inline-flex items-center gap-1.5 font-medium text-emerald-600">
+      <span className="relative flex h-2 w-2">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
+        <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+      </span>
+      Live
+    </span>
   );
 }
 
