@@ -47,7 +47,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     throw new ApiError(0, "NETWORK_ERROR", "Could not reach the server. Check your connection.");
   }
 
-  if (response.status === 401 && session) {
+  if (response.status === 401 && path !== "/auth/login") {
     signOut();
     throw new ApiError(401, "UNAUTHORIZED", "Your session has ended. Please log in again.");
   }
