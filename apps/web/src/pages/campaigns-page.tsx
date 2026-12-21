@@ -1,5 +1,5 @@
 import { Link, useSearchParams } from "react-router";
-import { AlertTriangle, CalendarDays, Loader2, Mails, Plus, RotateCw, SearchX, Send, Users } from "lucide-react";
+import { AlertTriangle, CalendarDays, Loader2, Mails, Plus, RotateCw, SearchX, Send, SlidersHorizontal, Users } from "lucide-react";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { CampaignStatusBadge, campaignStatuses } from "@/components/status-badge";
@@ -69,8 +69,8 @@ export function CampaignsPage() {
         }
       />
 
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="-mx-4 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:px-0 [&::-webkit-scrollbar]:hidden">
+      <div className="flex items-center gap-2 lg:justify-between lg:gap-3">
+        <div className="-ml-4 min-w-0 flex-1 overflow-x-auto pl-4 [mask-image:linear-gradient(to_right,black_85%,transparent)] [scrollbar-width:none] sm:ml-0 sm:pl-0 lg:flex-none lg:[mask-image:none] [&::-webkit-scrollbar]:hidden">
           <div role="group" aria-label="Filter by status" className="flex w-max gap-1 rounded-2xl border border-slate-200 bg-white p-1 shadow-sm">
             {statusFilters.map((filter) => {
               const active = filter.value === status;
@@ -79,7 +79,10 @@ export function CampaignsPage() {
                   key={filter.label}
                   type="button"
                   aria-pressed={active}
-                  onClick={() => setFilter("status", filter.value)}
+                  onClick={(event) => {
+                    setFilter("status", filter.value);
+                    event.currentTarget.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
+                  }}
                   className={cn(
                     "whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium transition-colors",
                     active ? "bg-ecx-navy text-white shadow" : "text-slate-500 hover:bg-slate-100 hover:text-slate-900",
@@ -94,8 +97,17 @@ export function CampaignsPage() {
 
         {(tracks.data?.length ?? 0) > 1 && (
           <Select value={trackId ?? ALL_TRACKS} onValueChange={(value) => setFilter("track", value === ALL_TRACKS ? undefined : value)}>
-            <SelectTrigger aria-label="Filter by track" className="h-11 w-full rounded-xl border-slate-200 bg-white shadow-sm lg:w-56">
-              <SelectValue />
+            <SelectTrigger
+              aria-label="Filter by track"
+              className="relative h-11 w-11 shrink-0 justify-center rounded-xl border-slate-200 bg-white px-0 shadow-sm lg:w-56 lg:justify-between lg:px-3 [&>svg]:hidden lg:[&>svg]:block"
+            >
+              <div className="lg:hidden">
+                <SlidersHorizontal className="h-[18px] w-[18px] text-slate-600" />
+                {trackId && <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-primary ring-2 ring-white" />}
+              </div>
+              <div className="hidden truncate lg:block">
+                <SelectValue />
+              </div>
             </SelectTrigger>
             <SelectContent className="rounded-xl">
               <SelectItem value={ALL_TRACKS}>All tracks</SelectItem>
@@ -183,7 +195,7 @@ function CampaignCard({ campaign, track }: { campaign: CampaignSummary; track?: 
   return (
     <Link
       to={`/campaigns/${campaign.id}`}
-      className="group flex h-full flex-col rounded-3xl border border-slate-200 bg-white p-5 shadow-sm transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lg hover:shadow-slate-900/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      className="group flex h-full flex-col rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 transition-all hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lg hover:shadow-slate-900/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
     >
       <div className="flex items-center justify-between gap-3">
         <span className="inline-flex min-w-0 items-center gap-2 text-xs font-medium text-slate-500">
@@ -196,32 +208,32 @@ function CampaignCard({ campaign, track }: { campaign: CampaignSummary; track?: 
         <CampaignStatusBadge status={campaign.status} />
       </div>
 
-      <h3 className="mt-4 line-clamp-2 text-lg font-semibold leading-snug text-slate-900 group-hover:text-primary">
+      <h3 className="mt-3 line-clamp-2 text-base font-semibold sm:text-lg leading-snug text-slate-900 group-hover:text-primary">
         {campaign.name}
       </h3>
 
-      <dl className="mt-4 grid grid-cols-2 gap-3">
-        <div className="rounded-2xl bg-slate-50 px-3 py-2.5">
+      <dl className="mt-3 grid grid-cols-2 gap-2 sm:gap-3">
+        <div className="rounded-2xl bg-slate-50 px-3 py-2">
           <dt className="flex items-center gap-1.5 text-xs text-slate-500">
             <Users className="h-3.5 w-3.5" />
             Recipients
           </dt>
-          <dd className="mt-0.5 text-base font-semibold">{formatNumber(campaign.totalRecipients)}</dd>
+          <dd className="mt-0.5 text-sm font-semibold sm:text-base">{formatNumber(campaign.totalRecipients)}</dd>
         </div>
-        <div className="rounded-2xl bg-slate-50 px-3 py-2.5">
+        <div className="rounded-2xl bg-slate-50 px-3 py-2">
           <dt className="flex items-center gap-1.5 text-xs text-slate-500">
             {campaign.dispatchedAt ? <Send className="h-3.5 w-3.5" /> : <CalendarDays className="h-3.5 w-3.5" />}
             {campaign.dispatchedAt ? "Sent" : "Created"}
           </dt>
-          <dd className="mt-0.5 text-base font-semibold">
+          <dd className="mt-0.5 text-sm font-semibold sm:text-base">
             {formatDate(campaign.dispatchedAt ?? campaign.createdAt)}
           </dd>
         </div>
       </dl>
 
-      <div className="mt-auto pt-4">
-        <div className="flex items-center gap-2.5 border-t border-slate-100 pt-4">
-          <UserAvatar seed={campaign.createdBy?.id ?? campaign.id} className="h-7 w-7" />
+      <div className="mt-auto pt-3">
+        <div className="flex items-center gap-2.5 border-t border-slate-100 pt-3">
+          <UserAvatar seed={campaign.createdBy?.id ?? campaign.id} className="h-6 w-6" />
           <span className="min-w-0 truncate text-sm text-slate-500">
             by <span className="font-medium text-slate-700">{campaign.createdBy?.fullName ?? "Former member"}</span>
           </span>
