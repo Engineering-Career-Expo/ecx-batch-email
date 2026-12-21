@@ -4,8 +4,8 @@ import ecxMark from "@/assets/ecx-mark.png";
 import { cn } from "@/lib/utils";
 
 const links = [
-  { to: "/campaigns", label: "Campaigns", hint: "Create and send emails", icon: Mails },
-  { to: "/suppression", label: "Suppression", hint: "Addresses we never email", icon: Ban },
+  { to: "/campaigns", label: "Campaigns", icon: Mails },
+  { to: "/suppression", label: "Suppression", icon: Ban },
 ];
 
 export function AppLayout() {
@@ -22,7 +22,7 @@ export function AppLayout() {
           Menu
         </p>
         <nav className="mt-3 space-y-2">
-          {links.map(({ to, label, hint, icon: Icon }) => (
+          {links.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
@@ -43,12 +43,7 @@ export function AppLayout() {
                   >
                     <Icon className="h-[18px] w-[18px]" />
                   </span>
-                  <span className="min-w-0 leading-tight">
-                    <span className="block text-sm font-semibold">{label}</span>
-                    <span className={cn("block truncate text-xs", isActive ? "text-slate-500" : "text-white/40")}>
-                      {hint}
-                    </span>
-                  </span>
+                  <span className="text-sm font-semibold">{label}</span>
                 </>
               )}
             </NavLink>
