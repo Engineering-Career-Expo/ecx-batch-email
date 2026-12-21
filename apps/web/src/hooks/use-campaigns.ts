@@ -1,6 +1,6 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import type { CampaignStatus, CampaignSummary, Paginated } from "@/types/api";
+import type { CampaignResponse, CampaignStatus, CampaignSummary, CreateCampaignInput, Paginated } from "@/types/api";
 
 export interface CampaignFilters {
   status?: CampaignStatus;
@@ -28,5 +28,13 @@ export function useCampaigns(filters: CampaignFilters, enabled = true) {
     },
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.nextCursor,
+  });
+}
+
+export function useCreateCampaign() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateCampaignInput) => api.post<CampaignResponse>("/campaigns", input),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["campaigns", "list"] }),
   });
 }
