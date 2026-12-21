@@ -9,7 +9,7 @@ import { UserAvatar } from "@/components/user-avatar";
 import { useCurrentUser } from "@/hooks/use-auth";
 import { useCampaigns } from "@/hooks/use-campaigns";
 import { useTracks } from "@/hooks/use-tracks";
-import { ApiError } from "@/lib/api";
+import { getErrorMessage } from "@/lib/api";
 import { formatDate, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { CampaignStatus, CampaignSummary, Track } from "@/types/api";
@@ -150,7 +150,7 @@ export function CampaignsPage() {
           tone="error"
           icon={AlertTriangle}
           title="Couldn't load campaigns"
-          description={campaigns.error instanceof ApiError ? campaigns.error.message : "Something went wrong. Please try again."}
+          description={getErrorMessage(campaigns.error)}
           action={
             <Button variant="outline" className="rounded-xl" onClick={() => campaigns.refetch()}>
               <RotateCw />
