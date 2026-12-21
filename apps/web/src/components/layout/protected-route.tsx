@@ -28,8 +28,8 @@ export function ProtectedRoute() {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   if (me.isPending)
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50" aria-busy="true">
-        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-label="Loading" />
+      <div className="bg-grid flex min-h-screen items-center justify-center bg-slate-50" aria-busy="true">
+        <Loader2 className="h-6 w-6 animate-spin text-primary" aria-label="Loading" />
       </div>
     );
   return <Outlet />;
