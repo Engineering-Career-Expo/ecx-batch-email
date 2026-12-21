@@ -165,6 +165,65 @@ export interface DispatchResult {
   watchdogArmed: boolean;
 }
 
+export interface RecipientItem {
+  id: string;
+  position: number;
+  email: string;
+  recipientName: string;
+  status: RecipientStatus;
+  errorCode: string | null;
+  bounceType: string | null;
+  sentAt: string | null;
+  deliveredAt: string | null;
+  bouncedAt: string | null;
+  complainedAt: string | null;
+}
+
+export interface PauseResult {
+  campaignId: string;
+  status: CampaignStatus;
+  changed: boolean;
+  inFlightChunks: number;
+}
+
+export interface ResumeResult {
+  campaignId: string;
+  status: CampaignStatus;
+  changed: boolean;
+  epoch: number;
+  republishedChunks: number;
+  publishedChunks: number;
+  watchdogArmed: boolean | null;
+}
+
+export interface CancelResult {
+  campaignId: string;
+  status: "CANCELLED";
+  changed: boolean;
+  cancelledChunks: number;
+  cancelledRecipients: number;
+  inFlightChunks: number;
+  queueMessagesCancelled: number;
+}
+
+export interface SkippedChunk {
+  chunkId: string;
+  chunkIndex: number;
+  reason: "IDEMPOTENCY_WINDOW_EXPIRED";
+  firstAttemptAt: string | null;
+}
+
+export interface RetryFailedResult {
+  campaignId: string;
+  status: CampaignStatus;
+  epoch: number;
+  retriedChunks: number;
+  recipientsReset: number;
+  skipped: SkippedChunk[];
+  publishedChunks: number;
+  watchdogArmed: boolean;
+}
+
 export interface Track {
   id: string;
   name: string;
