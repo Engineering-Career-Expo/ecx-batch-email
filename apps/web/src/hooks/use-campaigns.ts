@@ -1,6 +1,13 @@
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import type { CampaignResponse, CampaignStatus, CampaignSummary, CreateCampaignInput, Paginated } from "@/types/api";
+import type {
+  CampaignResponse,
+  CampaignStatus,
+  CampaignSummary,
+  CreateCampaignInput,
+  Paginated,
+  UploadReport,
+} from "@/types/api";
 
 export interface CampaignFilters {
   status?: CampaignStatus;
@@ -36,5 +43,52 @@ export function useCreateCampaign() {
   return useMutation({
     mutationFn: (input: CreateCampaignInput) => api.post<CampaignResponse>("/campaigns", input),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["campaigns", "list"] }),
+  });
+}
+
+export function useCampaign(id: string) {
+  return useQuery({
+    queryKey: campaignKeys.detail(id),
+    queryFn: () => api.get<CampaignResponse>(`/campaigns/${id}`).then((data) => data.campaign),
+  });
+}
+
+function useInvalidateCampaign(id: string) {
+  const queryClient = useQueryClient();
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: campaignKeys.detail(id) }),
+      queryClient.invalidateQueries({ queryKey: ["campaigns", "list"] }),
+    ]);
+}
+
+export function useUploadRecipients(id: string) {
+  const invalidate = useInvalidateCampaign(id);
+  return useMutation({
+    mutationFn: (file: File) => {
+      const body = new FormData();
+      body.append("file", file);
+      return api.post<UploadReport>(`/campaigns/${id}/recipients/upload`, body);
+    },
+    onSuccess: invalidate,
+  });
+}
+
+export function useRenameCampaign(id: string) {
+  const invalidate = useInvalidateCampaign(id);
+  return useMutation({
+    mutationFn: (name: string) => api.patch<CampaignResponse>(`/campaigns/${id}`, { name }),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDeleteCampaign(id: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => api.delete<void>(`/campaigns/${id}`),
+    onSuccess: () => {
+      queryClient.removeQueries({ queryKey: campaignKeys.detail(id) });
+      return queryClient.invalidateQueries({ queryKey: ["campaigns", "list"] });
+    },
   });
 }
