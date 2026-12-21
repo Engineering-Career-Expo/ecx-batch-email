@@ -1,31 +1,14 @@
 import { useState, type FormEvent } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
-import {
-  Activity,
-  AlertCircle,
-  ArrowRight,
-  Eye,
-  EyeOff,
-  FileSpreadsheet,
-  Loader2,
-  Lock,
-  Mail,
-  Send,
-  Sparkles,
-} from "lucide-react";
+import { AlertCircle, ArrowRight, Eye, EyeOff, Loader2, Lock, Mail, Sparkles } from "lucide-react";
 import ecxLogo from "@/assets/ecx-logo.png";
+import { SendIllustration } from "@/components/illustrations/send-illustration";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLogin } from "@/hooks/use-auth";
 import { ApiError } from "@/lib/api";
 import { getSession } from "@/lib/session";
-
-const steps = [
-  { icon: FileSpreadsheet, title: "Upload your list", text: "Drop in a CSV and we flag bad rows." },
-  { icon: Send, title: "Send a test first", text: "See the email in your inbox before anyone else." },
-  { icon: Activity, title: "Watch it go out", text: "Track every send live, chunk by chunk." },
-];
 
 const fieldClass =
   "h-12 rounded-xl border-slate-200 bg-slate-50 pl-11 text-base shadow-none transition-colors focus-visible:bg-white focus-visible:ring-2 focus-visible:ring-primary/30 md:text-sm";
@@ -60,50 +43,12 @@ export function LoginPage() {
   return (
     <div className="bg-grid flex min-h-screen items-center justify-center bg-slate-50 p-3 sm:p-6">
       <div className="grid w-full max-w-5xl gap-3 rounded-[28px] bg-white p-2 shadow-xl shadow-slate-900/5 ring-1 ring-slate-900/5 sm:p-3 lg:grid-cols-2">
-        <aside className="relative hidden min-h-[620px] flex-col justify-between overflow-hidden rounded-[22px] bg-ecx-navy p-10 text-white lg:flex">
-          <div className="pointer-events-none absolute -left-24 -top-24 h-72 w-72 rounded-full bg-ecx-blue/30 blur-3xl" />
-          <div className="pointer-events-none absolute -bottom-28 right-0 h-72 w-72 rounded-full bg-ecx-red/20 blur-3xl" />
-          <div className="pointer-events-none absolute bottom-24 -right-16 h-48 w-48 rounded-full bg-ecx-yellow/20 blur-3xl" />
-
-          <div className="relative flex items-center gap-3">
-            <div className="flex gap-1">
-              <span className="h-6 w-1.5 rounded-full bg-ecx-blue" />
-              <span className="h-6 w-1.5 rounded-full bg-ecx-yellow" />
-              <span className="h-6 w-1.5 rounded-full bg-ecx-red" />
-            </div>
-            <span className="text-sm font-medium tracking-wide text-white/80">ECX 7.0 · Batch Email</span>
-          </div>
-
-          <div className="relative space-y-8">
-            <div className="space-y-3">
-              <h2 className="text-4xl font-semibold leading-tight">
-                Reach every <span className="text-ecx-blue">E</span>
-                <span className="text-ecx-yellow">C</span>
-                <span className="text-ecx-red">X</span> member in one send.
-              </h2>
-              <p className="max-w-sm text-base text-white/60">
-                Campaign emails for tracks and the whole community, without the copy and paste.
-              </p>
-            </div>
-            <ul className="space-y-3">
-              {steps.map(({ icon: Icon, title, text }) => (
-                <li
-                  key={title}
-                  className="flex items-center gap-4 rounded-2xl border border-white/10 bg-white/5 p-4 backdrop-blur"
-                >
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white/10">
-                    <Icon className="h-5 w-5 text-ecx-blue" />
-                  </span>
-                  <span>
-                    <span className="block text-sm font-medium">{title}</span>
-                    <span className="block text-sm text-white/55">{text}</span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <p className="relative text-xs text-white/40">Engineering Career Expo, UNILAG</p>
+        <aside className="relative hidden min-h-[600px] flex-col overflow-hidden rounded-[22px] bg-gradient-to-br from-primary to-[#014f86] p-10 text-white lg:flex">
+          <h2 className="max-w-xs text-4xl font-semibold leading-tight">One message. Every inbox.</h2>
+          <p className="mt-3 max-w-sm text-base text-white/75">
+            Send ECX campaign emails to a track or the whole community in one go.
+          </p>
+          <SendIllustration className="mt-auto w-full max-w-md self-center" />
         </aside>
 
         <main className="flex flex-col px-4 py-6 sm:px-10 sm:py-8 lg:px-12">
