@@ -9,7 +9,7 @@ import {
   uploads,
 } from "../../src/db/schema.js";
 import { getCampaignTelemetryCounts } from "../../src/services/campaigns/telemetry.js";
-import { ingestCampaignRecipients } from "../../src/services/ingestion/ingest-recipients.js";
+import { ingestCampaignRecipients, removeRecipient } from "../../src/services/ingestion/ingest-recipients.js";
 import { databaseAvailable, testSql } from "../helpers/db.js";
 
 const available = await databaseAvailable();
@@ -312,5 +312,171 @@ describe.skipIf(!available)("ingestCampaignRecipients against real Postgres", ()
         detail: "simulated tx failure",
       }),
     ]);
+  });
+
+  it("replaces recipients in replace mode, resets totalRecipients, and restarts positions at 1", async () => {
+    const replaceCsv = [
+      "email,full_name",
+      "fresh-1@ecx.test,Fresh One",
+      "fresh-2@ecx.test,Fresh Two",
+    ].join("\n");
+
+    const result = await ingestCampaignRecipients(
+      {
+        campaignId: CAMPAIGN_ID,
+        filename: "replace.csv",
+        source: Buffer.from(replaceCsv, "utf8"),
+        mode: "replace",
+      },
+      db,
+    );
+
+    expect(result.rowsValid).toBe(2);
+
+    const [campaignRow] = await db
+      .select({ totalRecipients: campaigns.totalRecipients })
+      .from(campaigns)
+      .where(eq(campaigns.id, CAMPAIGN_ID));
+    expect(campaignRow?.totalRecipients).toBe(2);
+
+    const rows = await db
+      .select({
+        email: campaignRecipients.email,
+        position: campaignRecipients.position,
+      })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID))
+      .orderBy(asc(campaignRecipients.position));
+
+    expect(rows).toEqual([
+      { email: "fresh-1@ecx.test", position: 1 },
+      { email: "fresh-2@ecx.test", position: 2 },
+    ]);
+  });
+
+  it("rolls back replace mode when no valid recipients remain", async () => {
+    const beforeRows = await db
+      .select({ email: campaignRecipients.email })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID))
+      .orderBy(asc(campaignRecipients.position));
+
+    const badCsv = ["email,full_name", "not-an-email,Bad User"].join("\n");
+
+    await expect(
+      ingestCampaignRecipients(
+        {
+          campaignId: CAMPAIGN_ID,
+          filename: "replace-empty.csv",
+          source: Buffer.from(badCsv, "utf8"),
+          mode: "replace",
+        },
+        db,
+      ),
+    ).rejects.toMatchObject({ code: "REPLACE_EMPTY" });
+
+    const afterRows = await db
+      .select({ email: campaignRecipients.email })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID))
+      .orderBy(asc(campaignRecipients.position));
+
+    expect(afterRows).toEqual(beforeRows);
+  });
+
+  it("rejects replace mode on a non-DRAFT campaign with NOT_DRAFT and preserves recipients", async () => {
+    await sql`update campaigns set status = 'SENDING' where id = ${CAMPAIGN_ID}`;
+
+    try {
+      const csv = ["email,full_name", "after-send@ecx.test,Late User"].join("\n");
+
+      await expect(
+        ingestCampaignRecipients(
+          {
+            campaignId: CAMPAIGN_ID,
+            filename: "replace-sending.csv",
+            source: Buffer.from(csv, "utf8"),
+            mode: "replace",
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({ code: "NOT_DRAFT" });
+
+      const rows = await db
+        .select({ email: campaignRecipients.email })
+        .from(campaignRecipients)
+        .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID));
+      expect(rows.some((r) => r.email === "after-send@ecx.test")).toBe(false);
+    } finally {
+      await sql`update campaigns set status = 'DRAFT' where id = ${CAMPAIGN_ID}`;
+    }
+  });
+
+  it("removes a recipient on a DRAFT campaign and decrements totalRecipients", async () => {
+    const [target] = await db
+      .select({ id: campaignRecipients.id })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID))
+      .orderBy(asc(campaignRecipients.position))
+      .limit(1);
+
+    const [beforeCampaign] = await db
+      .select({ totalRecipients: campaigns.totalRecipients })
+      .from(campaigns)
+      .where(eq(campaigns.id, CAMPAIGN_ID));
+
+    const res = await removeRecipient(CAMPAIGN_ID, target!.id, db);
+    expect(res.deletedId).toBe(target!.id);
+
+    const [afterCampaign] = await db
+      .select({ totalRecipients: campaigns.totalRecipients })
+      .from(campaigns)
+      .where(eq(campaigns.id, CAMPAIGN_ID));
+    expect(afterCampaign?.totalRecipients).toBe((beforeCampaign?.totalRecipients ?? 0) - 1);
+  });
+
+  it("throws NOT_FOUND when removeRecipient uses a recipient id from another campaign", async () => {
+    const [otherRecipient] = await db
+      .select({ id: campaignRecipients.id })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, TELEMETRY_CAMPAIGN_ID))
+      .limit(1);
+
+    const beforeCount = (
+      await db
+        .select({ id: campaignRecipients.id })
+        .from(campaignRecipients)
+        .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID))
+    ).length;
+
+    await expect(
+      removeRecipient(CAMPAIGN_ID, otherRecipient!.id, db),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+
+    const afterCount = (
+      await db
+        .select({ id: campaignRecipients.id })
+        .from(campaignRecipients)
+        .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID))
+    ).length;
+    expect(afterCount).toBe(beforeCount);
+  });
+
+  it("throws NOT_DRAFT when removeRecipient is called on a non-DRAFT campaign", async () => {
+    const [target] = await db
+      .select({ id: campaignRecipients.id })
+      .from(campaignRecipients)
+      .where(eq(campaignRecipients.campaignId, CAMPAIGN_ID))
+      .limit(1);
+
+    await sql`update campaigns set status = 'SENDING' where id = ${CAMPAIGN_ID}`;
+
+    try {
+      await expect(
+        removeRecipient(CAMPAIGN_ID, target!.id, db),
+      ).rejects.toMatchObject({ code: "NOT_DRAFT" });
+    } finally {
+      await sql`update campaigns set status = 'DRAFT' where id = ${CAMPAIGN_ID}`;
+    }
   });
 });
