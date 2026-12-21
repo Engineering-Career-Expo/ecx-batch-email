@@ -1,0 +1,133 @@
+import { useState } from "react";
+import { NavLink } from "react-router";
+import { PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
+import ecxMark from "@/assets/ecx-mark.png";
+import { cn } from "@/lib/utils";
+
+export interface NavItem {
+  to: string;
+  label: string;
+  icon: LucideIcon;
+}
+
+const storageKey = "ecx.sidebarCollapsed";
+
+function readCollapsed(): boolean {
+  try {
+    return localStorage.getItem(storageKey) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeCollapsed(value: boolean) {
+  try {
+    localStorage.setItem(storageKey, value ? "1" : "0");
+  } catch {
+    return;
+  }
+}
+
+export function Sidebar({ links }: { links: NavItem[] }) {
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+
+  function toggle() {
+    setCollapsed((value) => {
+      writeCollapsed(!value);
+      return !value;
+    });
+  }
+
+  const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
+
+  return (
+    <aside
+      className={cn(
+        "sticky top-0 hidden h-screen shrink-0 flex-col py-6 text-white transition-[width] duration-200 lg:flex",
+        collapsed ? "w-[88px] items-center px-3" : "w-72 px-4",
+      )}
+    >
+      <div className={cn("flex items-center", collapsed ? "flex-col gap-4" : "justify-between")}>
+        <NavLink
+          to="/campaigns"
+          className={cn("flex items-center gap-3 rounded-2xl py-2", !collapsed && "px-3")}
+        >
+          <img src={ecxMark} alt="ECX" className={cn("w-auto", collapsed ? "h-5" : "h-7")} />
+          {!collapsed && (
+            <>
+              <span className="h-6 w-px bg-white/15" />
+              <span className="text-base font-semibold">Batch Email</span>
+            </>
+          )}
+        </NavLink>
+        <button
+          type="button"
+          onClick={toggle}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-expanded={!collapsed}
+          title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          className="flex h-9 w-9 items-center justify-center rounded-xl text-white/50 transition-colors hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
+        >
+          <ToggleIcon className="h-[18px] w-[18px]" />
+        </button>
+      </div>
+
+      {collapsed ? (
+        <span className="mt-8 h-px w-8 bg-white/10" />
+      ) : (
+        <p className="mt-10 px-3 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/40">
+          Menu
+        </p>
+      )}
+      <nav className={cn("mt-3 space-y-2", collapsed && "mt-6")}>
+        {links.map(({ to, label, icon: Icon }) => (
+          <NavLink
+            key={to}
+            to={to}
+            title={collapsed ? label : undefined}
+            className={({ isActive }) =>
+              cn(
+                "group relative flex items-center gap-3 rounded-2xl p-2.5 transition-colors",
+                isActive
+                  ? "bg-white text-ecx-navy shadow-lg shadow-black/20"
+                  : "text-white/70 hover:bg-white/5 hover:text-white",
+              )
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <span
+                  className={cn(
+                    "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors",
+                    isActive ? "bg-primary text-white" : "bg-white/5 text-white/70 group-hover:bg-white/10",
+                  )}
+                >
+                  <Icon className="h-[18px] w-[18px]" />
+                </span>
+                <span className={cn("text-sm font-semibold", collapsed && "sr-only")}>{label}</span>
+              </>
+            )}
+          </NavLink>
+        ))}
+      </nav>
+
+      {collapsed ? (
+        <div className="mt-auto flex gap-1" aria-hidden>
+          <span className="h-6 w-1.5 rounded-full bg-ecx-blue" />
+          <span className="h-6 w-1.5 rounded-full bg-ecx-yellow" />
+          <span className="h-6 w-1.5 rounded-full bg-ecx-red" />
+        </div>
+      ) : (
+        <div className="mt-auto rounded-2xl border border-white/10 bg-white/5 p-4">
+          <div className="flex gap-1">
+            <span className="h-1.5 w-6 rounded-full bg-ecx-blue" />
+            <span className="h-1.5 w-6 rounded-full bg-ecx-yellow" />
+            <span className="h-1.5 w-6 rounded-full bg-ecx-red" />
+          </div>
+          <p className="mt-3 text-sm font-semibold">ECX 7.0</p>
+          <p className="text-xs text-white/50">Engineering Career Expo, UNILAG</p>
+        </div>
+      )}
+    </aside>
+  );
+}
