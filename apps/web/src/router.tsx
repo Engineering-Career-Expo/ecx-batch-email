@@ -1,6 +1,7 @@
 import { createBrowserRouter, Navigate } from "react-router";
 import { AppLayout } from "@/components/layout/app-layout";
 import { ProtectedRoute } from "@/components/layout/protected-route";
+import { CampaignPage } from "@/pages/campaign-page";
 import { CampaignsPage } from "@/pages/campaigns-page";
 import { LoginPage } from "@/pages/login-page";
 import { NewCampaignPage } from "@/pages/new-campaign-page";
@@ -17,10 +18,7 @@ export const router = createBrowserRouter([
           { index: true, element: <Navigate to="/campaigns" replace /> },
           { path: "campaigns", element: <CampaignsPage /> },
           { path: "campaigns/new", element: <NewCampaignPage /> },
-          {
-            path: "campaigns/:campaignId",
-            element: <PlaceholderPage title="Campaign" description="Campaign details will show here." />,
-          },
+          { path: "campaigns/:campaignId", element: <CampaignPage /> },
           {
             path: "suppression",
             element: (
