@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { AlertCircle, ArrowLeft, Check, Eye, FileText, Loader2, Sparkles } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
@@ -309,7 +309,7 @@ function EmailPreview({ template, subject, html, missing, loading, error }: Emai
           {loading || !html ? (
             <div className="h-[420px] animate-pulse bg-slate-100 lg:h-[480px]" />
           ) : (
-            <iframe title="Email preview" sandbox="" srcDoc={html} className="block h-[420px] w-full bg-white lg:h-[480px]" />
+            <EmailFrame html={html} />
           )}
           {(columns.length > 0 || missing.length > 0) && (
             <div className="space-y-2 border-t border-slate-100 px-5 py-4">
@@ -333,6 +333,41 @@ function EmailPreview({ template, subject, html, missing, loading, error }: Emai
         </>
       )}
     </section>
+  );
+}
+
+function EmailFrame({ html }: { html: string }) {
+  const frameRef = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    const fit = () => {
+      const root = frame.contentDocument?.documentElement;
+      if (root) frame.style.height = `${Math.ceil(root.getBoundingClientRect().height)}px`;
+    };
+    let width = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === width) return;
+      width = entry.contentRect.width;
+      fit();
+    });
+    observer.observe(frame);
+    frame.addEventListener("load", fit);
+    return () => {
+      observer.disconnect();
+      frame.removeEventListener("load", fit);
+    };
+  }, []);
+
+  return (
+    <iframe
+      ref={frameRef}
+      title="Email preview"
+      sandbox="allow-same-origin"
+      srcDoc={html}
+      className="block h-[420px] max-h-[640px] w-full bg-white"
+    />
   );
 }
 
