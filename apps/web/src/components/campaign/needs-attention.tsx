@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { CheckCircle2, Loader2, RotateCw, TriangleAlert } from "lucide-react";
 import { ErrorNote } from "@/components/error-note";
 import { Button } from "@/components/ui/button";
@@ -15,8 +16,11 @@ export function NeedsAttention({ campaign }: { campaign: Campaign }) {
   const failed = campaign.chunks.byStatus.FAILED;
   const review = campaign.chunks.byStatus.NEEDS_REVIEW;
   const canRetry = failed > 0 && (campaign.status === "SENDING" || campaign.status === "COMPLETED_WITH_ERRORS");
+  const { reset } = retry;
 
-  if (failed === 0 && review === 0 && !retry.data) return null;
+  useEffect(() => reset(), [campaign.status, reset]);
+
+  if (failed === 0 && review === 0) return null;
 
   return (
     <section aria-label="Needs attention" className="space-y-4 rounded-3xl border border-red-200 bg-white p-5 shadow-sm sm:p-6">
