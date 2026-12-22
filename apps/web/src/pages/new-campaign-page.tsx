@@ -114,6 +114,7 @@ export function NewCampaignPage() {
                 <SelectTrigger
                   id="campaign-track"
                   aria-invalid={trackError !== undefined}
+                  aria-describedby={trackError ? "campaign-track-error" : undefined}
                   className={cn(fieldClass, "text-left", trackError && "border-ecx-red")}
                 >
                   <SelectValue placeholder={tracks.isPending ? "Loading tracks…" : "Choose a track"} />
@@ -127,7 +128,7 @@ export function NewCampaignPage() {
                   ))}
                 </SelectContent>
               </Select>
-              <FieldError message={trackError} />
+              <FieldError id="campaign-track-error" message={trackError} />
             </div>
           </FormSection>
 
@@ -149,7 +150,7 @@ export function NewCampaignPage() {
                 No templates are ready for this track yet.
               </p>
             ) : (
-              <fieldset>
+              <fieldset aria-describedby={templateError ? "campaign-template-error" : undefined}>
                 <legend className="sr-only">Template</legend>
                 <div className="grid gap-3 sm:grid-cols-2">
                   {usableTemplates.map((template) => (
@@ -163,7 +164,7 @@ export function NewCampaignPage() {
                 </div>
               </fieldset>
             )}
-            <FieldError message={templateError} />
+            <FieldError id="campaign-template-error" message={templateError} />
           </FormSection>
 
           <FormSection step={3} title="Sender" hint="Optional">
