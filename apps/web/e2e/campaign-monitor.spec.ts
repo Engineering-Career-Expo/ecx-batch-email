@@ -1,11 +1,11 @@
 import type { Campaign, RecipientItem, RecipientStatus } from "../src/types/api";
 import { campaignDetail, zeroChunks } from "./support/data";
-import { expect, expectNoHorizontalOverflow, ok, phone, test, type MockApi } from "./support/mock-api";
+import { apiError, expect, expectNoHorizontalOverflow, ok, phone, test, type MockApi } from "./support/mock-api";
 
 const counters = {
   totalRecipients: 1240,
   pending: 420,
-  sent: 180,
+  sent: 790,
   delivered: 590,
   bounced: 18,
   complained: 2,
@@ -69,7 +69,7 @@ function serveCampaign(api: MockApi, start: Partial<Campaign>) {
   });
   api.on("POST", "/campaigns/c-1/pause", () => {
     server.pauses += 1;
-    server.campaign = { ...server.campaign, status: "PAUSED" };
+    server.campaign = { ...server.campaign, status: "PAUSED", updatedAt: new Date().toISOString() };
     let reads = 0;
     server.afterRead = () => {
       reads += 1;
@@ -217,6 +217,57 @@ test("explains a pause caused by an error", async ({ page, api }) => {
   await expect(page.getByText(/1 batch needs a manual check/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry failed batches" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Resume" })).toHaveCount(1);
+});
+
+test("counts sent from the API total without adding delivered again", async ({ page, api }) => {
+  serveCampaign(api, { ...sending, counters: { ...counters, pending: 1237, sent: 3, delivered: 3 } });
+  await page.goto("/campaigns/c-1");
+  const progress = page.locator("section", { has: page.getByRole("heading", { name: "Progress" }) });
+  const sent = progress.locator("dl > div").filter({ has: page.locator("dt", { hasText: /^Sent$/ }) });
+  await expect(sent.locator("dd")).toHaveText("3");
+});
+
+test("asks to resume before retrying, and drops a batch whose lease ran out", async ({ page, api }) => {
+  serveCampaign(api, {
+    ...sending,
+    status: "PAUSED",
+    updatedAt: "2026-12-21T09:40:00Z",
+    chunks: { total: 13, byStatus: { ...zeroChunks, SENT: 8, SENDING: 1, HELD: 3, FAILED: 1 } },
+  });
+  await page.goto("/campaigns/c-1");
+  await expect(page.getByText("Paused. Nothing new goes out until you resume.")).toBeVisible();
+  await expect(page.getByText("Finishing in-flight batch…")).toHaveCount(0);
+  await expect(page.getByText("Resume the campaign first, then you can retry these.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry failed batches" })).toHaveCount(0);
+});
+
+test("hides the needs attention card once the failed batches are retried", async ({ page, api }) => {
+  const server = serveCampaign(api, sending);
+  api.on("POST", "/campaigns/c-1/retry-failed", () => {
+    server.campaign = {
+      ...server.campaign,
+      chunks: { ...server.campaign.chunks, byStatus: { ...server.campaign.chunks.byStatus, FAILED: 0, QUEUED: 4 } },
+    };
+    return ok(
+      { campaignId: "c-1", status: "SENDING", epoch: 2, retriedChunks: 1, recipientsReset: 100, skipped: [], publishedChunks: 1, watchdogArmed: true },
+      202,
+    );
+  });
+  await page.goto("/campaigns/c-1");
+  await page.getByRole("button", { name: "Retry failed batches" }).click();
+  await expect(page.getByRole("region", { name: "Needs attention" })).toHaveCount(0);
+});
+
+test("clears a pause error once the status changes", async ({ page, api }) => {
+  const server = serveCampaign(api, sending);
+  api.on("POST", "/campaigns/c-1/pause", () => {
+    server.campaign = { ...server.campaign, status: "PAUSED", updatedAt: "2026-12-21T09:40:00Z" };
+    return apiError(409, "CONFLICT", "This campaign is already PAUSED.");
+  });
+  await page.goto("/campaigns/c-1");
+  await page.getByRole("button", { name: "Pause" }).click();
+  await expect(page.getByRole("button", { name: "Resume" })).toBeVisible();
+  await expect(page.getByText("This campaign is already PAUSED.")).toHaveCount(0);
 });
 
 test("stops polling once a campaign is complete", async ({ page, api }) => {
