@@ -1,0 +1,149 @@
+export interface ApiErrorBody {
+  error: {
+    code: string;
+    message: string;
+    details?: unknown;
+  };
+  requestId?: string;
+}
+
+export type UserRole = "ADMIN" | "CHAIRPERSON" | "TRACK_LEAD";
+
+export interface User {
+  id: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  trackIds: string[];
+}
+
+export interface LoginResponse {
+  accessToken: string;
+  tokenType: "Bearer";
+  expiresIn: number;
+  expiresAt: string;
+  user: User;
+}
+
+export interface MeResponse {
+  user: User;
+}
+
+export type CampaignStatus =
+  | "DRAFT"
+  | "SENDING"
+  | "PAUSED"
+  | "PAUSED_ERROR"
+  | "COMPLETED"
+  | "COMPLETED_WITH_ERRORS"
+  | "CANCELLED";
+
+export type RecipientStatus =
+  | "PENDING"
+  | "SENT"
+  | "DELIVERED"
+  | "BOUNCED"
+  | "COMPLAINED"
+  | "SUPPRESSED"
+  | "FAILED"
+  | "CANCELLED";
+
+export type ChunkStatus =
+  | "PLANNED"
+  | "QUEUED"
+  | "SENDING"
+  | "RETRY"
+  | "HELD"
+  | "SENT"
+  | "FAILED"
+  | "CANCELLED"
+  | "NEEDS_REVIEW";
+
+export interface CampaignCounters {
+  totalRecipients: number;
+  pending: number;
+  sent: number;
+  delivered: number;
+  bounced: number;
+  complained: number;
+  suppressed: number;
+  failed: number;
+  cancelled: number;
+}
+
+export interface Campaign {
+  id: string;
+  name: string;
+  status: CampaignStatus;
+  trackId: string | null;
+  templateVersionId: string;
+  totalRecipients: number;
+  createdBy: { id: string; fullName: string };
+  createdAt: string;
+  updatedAt: string;
+  dispatchedAt: string | null;
+  epoch: number;
+  testSentAt: string | null;
+  testTemplateVersionId: string | null;
+  counters: CampaignCounters;
+  chunks: {
+    total: number;
+    byStatus: Record<ChunkStatus, number>;
+  };
+}
+
+export interface CampaignResponse {
+  campaign: Campaign;
+}
+
+export type RowIssueType = "INVALID_EMAIL" | "DUPLICATE" | "SUPPRESSED" | "SYSTEM_ERROR";
+
+export interface RowIssue {
+  row: number;
+  type: RowIssueType;
+  rawValue: string;
+  detail: string;
+}
+
+export interface UploadReport {
+  uploadId: string;
+  rowsTotal: number;
+  rowsValid: number;
+  rowsInvalid: number;
+  rowsDuplicate: number;
+  rowsSuppressed: number;
+  rowIssues: RowIssue[];
+  rowIssuesTruncated: boolean;
+}
+
+export interface Paginated<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+export interface DispatchBlocker {
+  code: string;
+  message: string;
+  details?: unknown;
+}
+
+export interface DispatchPreview {
+  campaignId: string;
+  status: CampaignStatus;
+  retryDispatch: boolean;
+  pendingRecipients: number;
+  suppressedCount: number;
+  sendableRecipients: number;
+  chunkSize: number;
+  chunkCount: number;
+  estimatedSeconds: number;
+  testSentAt: string | null;
+  blockers: DispatchBlocker[];
+}
+
+export interface Track {
+  id: string;
+  name: string;
+  slug: string;
+  brandPrimaryColor: string;
+}

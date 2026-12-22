@@ -224,90 +224,57 @@ export async function parseXlsxStream(
   const invalidRows: InvalidRecipientRow[] = [];
   const seenEmails = new Set<string>();
 
-  return new Promise<StreamingParseResult>((resolve, reject) => {
-    let settled = false;
-    let streamError: unknown = null;
-
-    const fail = (err: unknown) => {
-      if (!streamError) {
-        streamError = err;
-      }
-      if (!stream.destroyed) {
-        stream.destroy();
-      }
-      if (!settled) {
-        settled = true;
-        reject(err);
-      }
-    };
-
-    stream.on('error', fail);
-
-    void (async () => {
-      try {
-        const workbookReader = new ExcelJS.stream.xlsx.WorkbookReader(stream as unknown as Readable, {
-          worksheets: 'emit',
-          entries: 'emit',
-        });
-
-        let headers: string[] = [];
-        let totalRowsRead = 0;
-
-        for await (const worksheet of workbookReader) {
-          for await (const row of worksheet) {
-            if (streamError) {
-              fail(streamError);
-              return;
-            }
-
-            const rowValues = Array.isArray(row.values) ? row.values.slice(1) : [];
-
-            if (row.number === 1) {
-              headers = rowValues.map((val) =>
-                normalizeHeaderKey(val === null || val === undefined ? '' : String(val)),
-              );
-              continue;
-            }
-
-            if (headers.length === 0) continue;
-
-            totalRowsRead += 1;
-            const record: Record<string, unknown> = {};
-            for (let i = 0; i < headers.length; i += 1) {
-              const key = headers[i];
-              if (!key) continue;
-              const cellVal = rowValues[i];
-              record[key] =
-                cellVal && typeof cellVal === 'object' && 'text' in cellVal
-                  ? (cellVal as { text?: string }).text ?? ''
-                  : cellVal;
-            }
-
-            processRawRecord(row.number, record, validRows, invalidRows, seenEmails);
-          }
-          // Only parse the first worksheet in batch recipient uploads
-          break;
-        }
-
-        if (streamError) {
-          fail(streamError);
-          return;
-        }
-
-        if (!settled) {
-          settled = true;
-          resolve({
-            validRows,
-            invalidRows,
-            totalRowsRead,
-            bytesRead: getBytesRead(),
-          });
-        }
-      } catch (err) {
-        fail(err ?? streamError);
-      }
-    })();
+  const buffer = await new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    stream.on('data', (chunk: Buffer | string) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    stream.on('end', () => resolve(Buffer.concat(chunks)));
+    stream.on('error', reject);
   });
+
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(buffer as unknown as Parameters<typeof workbook.xlsx.load>[0]);
+
+  const worksheet = workbook.worksheets[0];
+  let headers: string[] = [];
+  let totalRowsRead = 0;
+
+  if (worksheet) {
+    worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+      const rowValues = Array.isArray(row.values) ? row.values.slice(1) : [];
+
+      if (rowNumber === 1) {
+        headers = rowValues.map((val) =>
+          normalizeHeaderKey(val === null || val === undefined ? '' : String(val)),
+        );
+        return;
+      }
+
+      if (headers.length === 0) return;
+
+      totalRowsRead += 1;
+      const record: Record<string, unknown> = {};
+      for (let i = 0; i < headers.length; i += 1) {
+        const key = headers[i];
+        if (!key) continue;
+        const cellVal = rowValues[i];
+        record[key] =
+          cellVal && typeof cellVal === 'object' && 'text' in cellVal
+            ? (cellVal as { text?: string }).text ?? ''
+            : cellVal;
+      }
+
+      processRawRecord(rowNumber, record, validRows, invalidRows, seenEmails);
+    });
+  }
+
+  return {
+    validRows,
+    invalidRows,
+    totalRowsRead,
+    bytesRead: getBytesRead(),
+  };
 }
 
 export async function parseRecipientUploadStream(

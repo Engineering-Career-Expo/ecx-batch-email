@@ -1,7 +1,10 @@
 node_modules/
 dist/
 .env
-.env.local
+.env.*
+!.env.example
+# Dummy values only; CI loads it for the test suite.
+!.env.test
 *.log
 uploads/
 tmp/

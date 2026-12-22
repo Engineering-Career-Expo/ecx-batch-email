@@ -25,6 +25,10 @@ export const PERMISSIONS = {
   "upload:create": { roles: ["ADMIN", "CHAIRPERSON", "TRACK_LEAD"], trackScoped: true },
 
   "template:read": { roles: ["ADMIN", "CHAIRPERSON", "TRACK_LEAD"], trackScoped: false },
+
+  // Every role picks a track when creating a campaign. A list has no single
+  // track, so scope is applied in the query: a lead sees only their own.
+  "track:read": { roles: ["ADMIN", "CHAIRPERSON", "TRACK_LEAD"], trackScoped: false },
   // A lead may edit their own track's templates, not the shared master ones
   // (templates.track_id NULL = generic, so scope denies leads).
   "template:write": { roles: ["ADMIN", "CHAIRPERSON", "TRACK_LEAD"], trackScoped: true },

@@ -5,6 +5,7 @@ import { campaigns } from "../../db/schema.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
 import { CHUNK_SIZE, planCampaignChunks } from "../ingestion/chunk-planner.js";
+import { findMissingRequiredVariables, type MissingVariable } from "../templates/required-variables.js";
 import { isSenderDomainAllowed } from "./control-config.js";
 import type { ControlDeps, ControlSettings, Database } from "./ports.js";
 import { armWatchdogAndPublish } from "./publish-planned.js";
@@ -14,7 +15,8 @@ import { chunkSummary, countChunks, countRecipients, currentEpoch, type Campaign
  * POST /api/v1/campaigns/:id/dispatch (PRD v2 s3.2, DISPATCH_FLOW s1-2).
  *
  *   1. Preconditions: DRAFT, release gate, a test send of the current
- *      template version, at least one PENDING recipient.
+ *      template version, at least one PENDING recipient, and a value for
+ *      every required template variable on each of them.
  *   2. One transaction: lock the campaign, plan chunks (PLANNED), set SENDING.
  *   3. After commit: arm the watchdog, then publish PLANNED chunks.
  *   4. 202 with chunk count and ETA.
@@ -32,13 +34,50 @@ export const DISPATCH_CONFLICT = {
   SENDER_DOMAIN_NOT_ALLOWED: "SENDER_DOMAIN_NOT_ALLOWED",
   TEST_SEND_REQUIRED: "TEST_SEND_REQUIRED",
   NO_RECIPIENTS: "NO_RECIPIENTS",
+  MISSING_REQUIRED_VARIABLES: "MISSING_REQUIRED_VARIABLES",
   NO_SENDABLE_RECIPIENTS: "NO_SENDABLE_RECIPIENTS",
 } as const;
 
 export type DispatchConflictReason = (typeof DISPATCH_CONFLICT)[keyof typeof DISPATCH_CONFLICT];
 
-const conflict = (reason: DispatchConflictReason, message: string, extra: Record<string, unknown> = {}) =>
-  new ConflictError(message, { reason, ...extra });
+/**
+ * One reason a dispatch would be refused. POST /dispatch throws it as a 409
+ * (`details.reason` = code); GET /dispatch-preview lists every one that
+ * applies. Both build them here, so the preview can never promise a dispatch
+ * that the real call refuses, or word a refusal differently.
+ */
+export interface DispatchBlocker {
+  code: DispatchConflictReason;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+const blocker = (code: DispatchConflictReason, message: string, details?: Record<string, unknown>): DispatchBlocker =>
+  details === undefined ? { code, message } : { code, message, details };
+
+export const dispatchBlockers = {
+  invalidStatus: (status: CampaignStatus) =>
+    blocker(DISPATCH_CONFLICT.INVALID_STATUS, `A ${status} campaign cannot be dispatched.`, { status }),
+  alreadyDispatched: () => blocker(DISPATCH_CONFLICT.ALREADY_DISPATCHED, "This campaign has already been dispatched."),
+  noRecipients: () => blocker(DISPATCH_CONFLICT.NO_RECIPIENTS, "The campaign has no pending recipients."),
+  /** `variables` as findMissingRequiredVariables returns them: non-empty, most-missing first. */
+  missingRequiredVariables: (variables: readonly MissingVariable[]) => {
+    const [only] = variables;
+    const message =
+      variables.length === 1 && only
+        ? `${only.missing} ${only.missing === 1 ? "recipient has" : "recipients have"} no value for ${only.name}.`
+        : `Some recipients are missing required values: ${variables.map((v) => `${v.name} (${v.missing})`).join(", ")}.`;
+    return blocker(DISPATCH_CONFLICT.MISSING_REQUIRED_VARIABLES, message, {
+      variables: variables.map(({ name, missing }) => ({ name, missing })),
+    });
+  },
+  noSendableRecipients: (suppressedCount: number) =>
+    blocker(DISPATCH_CONFLICT.NO_SENDABLE_RECIPIENTS, "Every pending recipient is on the suppression list.", {
+      suppressedCount,
+    }),
+};
+
+const refuse = (b: DispatchBlocker) => new ConflictError(b.message, { reason: b.code, ...b.details });
 
 /** PRD v2 s2: target p95 send-chunk duration, including cold start. */
 export const HANDLER_P95_SECONDS = 15;
@@ -89,20 +128,30 @@ export interface DispatchResult {
   watchdogArmed: boolean;
 }
 
-function assertReleaseGate(settings: ControlSettings): void {
+/** The DNS release gate, then the sender domain. Empty when both pass. */
+export function releaseGateBlockers(settings: ControlSettings): DispatchBlocker[] {
+  const found: DispatchBlocker[] = [];
   if (settings.enforceReleaseGate && !settings.dnsReleaseGatePassed) {
-    throw conflict(
-      DISPATCH_CONFLICT.RELEASE_GATE,
-      "The DNS release gate has not passed: SPF, DKIM and DMARC must be verified for the sender domain before production dispatch."
+    found.push(
+      blocker(
+        DISPATCH_CONFLICT.RELEASE_GATE,
+        "The DNS release gate has not passed: SPF, DKIM and DMARC must be verified for the sender domain before production dispatch."
+      )
     );
   }
   if (!isSenderDomainAllowed(settings.senderEmail, settings.allowedSenderDomains)) {
-    throw conflict(DISPATCH_CONFLICT.SENDER_DOMAIN_NOT_ALLOWED, "The sender address is not on an allowed sender domain.");
+    found.push(blocker(DISPATCH_CONFLICT.SENDER_DOMAIN_NOT_ALLOWED, "The sender address is not on an allowed sender domain."));
   }
+  return found;
+}
+
+function assertReleaseGate(settings: ControlSettings): void {
+  const [first] = releaseGateBlockers(settings);
+  if (first) throw refuse(first);
 }
 
 /** The campaign columns the preconditions read, before and under the lock. */
-const TEST_GATE_COLUMNS = {
+export const TEST_GATE_COLUMNS = {
   status: campaigns.status,
   templateVersionId: campaigns.templateVersionId,
   testTemplateVersionId: campaigns.testTemplateVersionId,
@@ -114,20 +163,24 @@ const TEST_GATE_COLUMNS = {
  * is the campaign's current one. Revising the template therefore re-locks
  * dispatch until a new test is sent.
  */
-function assertTestSent(campaign: {
+export function testSendBlocker(campaign: {
   templateVersionId: string;
   testTemplateVersionId: string | null;
   testSentAt: Date | null;
-}): void {
-  if (campaign.testSentAt === null || campaign.testTemplateVersionId !== campaign.templateVersionId) {
-    throw conflict(
-      DISPATCH_CONFLICT.TEST_SEND_REQUIRED,
-      campaign.testSentAt === null
-        ? "Send a test email of the current template version before dispatching."
-        : "The template changed after the test send. Send a new test email before dispatching.",
-      { templateVersionId: campaign.templateVersionId }
-    );
-  }
+}): DispatchBlocker | null {
+  if (campaign.testSentAt !== null && campaign.testTemplateVersionId === campaign.templateVersionId) return null;
+  return blocker(
+    DISPATCH_CONFLICT.TEST_SEND_REQUIRED,
+    campaign.testSentAt === null
+      ? "Send a test email of the current template version before dispatching."
+      : "The template changed after the test send. Send a new test email before dispatching.",
+    { templateVersionId: campaign.templateVersionId }
+  );
+}
+
+function assertTestSent(campaign: Parameters<typeof testSendBlocker>[0]): void {
+  const found = testSendBlocker(campaign);
+  if (found) throw refuse(found);
 }
 
 /** Steps 1-2. Returns once the campaign is SENDING with its chunks PLANNED. */
@@ -149,19 +202,25 @@ async function planAndLaunch(
 
     if (!locked) throw new NotFoundError("Campaign not found");
     if (locked.status === "SENDING") {
-      throw conflict(DISPATCH_CONFLICT.ALREADY_DISPATCHED, "This campaign has already been dispatched.");
+      throw refuse(dispatchBlockers.alreadyDispatched());
     }
     if (locked.status !== "DRAFT") {
-      throw conflict(DISPATCH_CONFLICT.INVALID_STATUS, `A ${locked.status} campaign cannot be dispatched.`, {
-        status: locked.status,
-      });
+      throw refuse(dispatchBlockers.invalidStatus(locked.status));
     }
     // Re-checked under the lock: the template may have been swapped since the
     // pre-check. Only the version that was tested may go out.
     assertTestSent(locked);
 
     if ((await countRecipients(tx, campaignId, "PENDING")) === 0) {
-      throw conflict(DISPATCH_CONFLICT.NO_RECIPIENTS, "The campaign has no pending recipients.");
+      throw refuse(dispatchBlockers.noRecipients());
+    }
+
+    // Under the lock, not in the pre-check: the template can be swapped for
+    // one with stricter requirements after the sheet was uploaded, and the
+    // renderer would send the gaps as empty strings.
+    const missing = await findMissingRequiredVariables(tx, campaignId, locked.templateVersionId);
+    if (missing.length > 0) {
+      throw refuse(dispatchBlockers.missingRequiredVariables(missing));
     }
 
     // Mary's planner opens its own transaction; given ours, drizzle runs it as
@@ -174,11 +233,7 @@ async function planAndLaunch(
       // Every pending recipient is suppressed. Rolling back leaves the
       // campaign exactly as it was; the planner re-applies the suppression on
       // any later attempt, and the send-time recheck covers it regardless.
-      throw conflict(
-        DISPATCH_CONFLICT.NO_SENDABLE_RECIPIENTS,
-        "Every pending recipient is on the suppression list.",
-        { suppressedCount: result.suppressedRecipientsCount }
-      );
+      throw refuse(dispatchBlockers.noSendableRecipients(result.suppressedRecipientsCount));
     }
 
     await tx
@@ -255,13 +310,11 @@ export async function dispatchCampaign(
       log.info({ event: "campaign.dispatch_retried", userId: user.id }, "Republishing PLANNED chunks of an incomplete dispatch");
       return publishAndReport(campaignId, deps, log);
     }
-    throw conflict(DISPATCH_CONFLICT.ALREADY_DISPATCHED, "This campaign has already been dispatched.");
+    throw refuse(dispatchBlockers.alreadyDispatched());
   }
 
   if (campaign.status !== "DRAFT") {
-    throw conflict(DISPATCH_CONFLICT.INVALID_STATUS, `A ${campaign.status} campaign cannot be dispatched.`, {
-      status: campaign.status,
-    });
+    throw refuse(dispatchBlockers.invalidStatus(campaign.status));
   }
 
   assertReleaseGate(deps.settings);

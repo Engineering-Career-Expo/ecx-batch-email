@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import {
   Card,
   CardHeader,
@@ -38,14 +38,9 @@ import {
   SelectItem,
 } from "@/components/ui/select";
 import {
-  Mail,
   Send,
   UploadCloud,
-  CheckCircle2,
-  AlertTriangle,
-  Play,
   Pause,
-  RotateCcw,
   Eye,
 } from "lucide-react";
 
@@ -53,7 +48,7 @@ export function App() {
   const [testEmail, setTestEmail] = useState("");
   const [isTestModalOpen, setIsTestModalOpen] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState("interview-invitation");
-  const [progress, setProgress] = useState(65);
+  const [progress] = useState(65);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">

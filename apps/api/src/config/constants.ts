@@ -41,6 +41,19 @@ export const RETRY_POLICY = {
   RESEND_MAX_ATTEMPTS: 3,
   RESEND_BACKOFF_MS: [1_000, 3_000, 10_000], // delay before attempt 2, 3, 4
   MAX_BISECT_DEPTH: 8, // safety ceiling for 422 bisection (100 -> 1 needs ~7 splits)
+  /**
+   * Pause before each bisection sub-batch. Bisection calls Resend from inside
+   * one handler, outside QStash flow control, so it paces itself to stay near
+   * Resend's account rate limit instead of provoking a burst of 429s.
+   */
+  BISECT_CALL_SPACING_MS: 500,
+  /**
+   * How long one send-chunk invocation may run before it must be answering
+   * QStash: the HTTP timeout less a margin for the database commit. No Resend
+   * call starts unless it can time out (RESEND_LIMITS.BATCH_TIMEOUT_MS) inside
+   * this budget.
+   */
+  SEND_CHUNK_BUDGET_MS: 55_000,
 } as const;
 
 // Chunk Lease Durations (PostgreSQL concurrency lock)
@@ -51,6 +64,40 @@ export const LEASE_CONFIG = {
   CHUNK_LEASE_TIMEOUT_MS: 120_000,
   CHUNK_RETRY_AFTER_SECONDS: 30, // 503 Retry-After header for concurrent collision
   WATCHDOG_DELAY_SECONDS: 60,
+} as const;
+
+// Watchdog recovery thresholds (DISPATCH_FLOW s4 "24-Hour Ambiguity Window", s7).
+export const WATCHDOG_CONFIG = {
+  /**
+   * A QUEUED or RETRY chunk untouched this long has lost its QStash message:
+   * QStash's own retries (RETRY_COUNT x HTTP_TIMEOUT_SECONDS plus backoff) are
+   * over in under 5 minutes. Kept well above that so a chunk merely waiting in
+   * the flow-control backlog is not republished. Republishing too early is
+   * still safe (lease + Resend key), only wasteful.
+   */
+  STALE_CHUNK_SECONDS: 900,
+  /**
+   * Resend keeps an idempotency key for 24 hours. A chunk still unresolved this
+   * long after its first attempt goes to NEEDS_REVIEW instead of being retried.
+   * An hour early, the same margin retry-failed uses (RETRY_WINDOW_HOURS), so a
+   * redelivery already in flight cannot reach Resend after the key is gone.
+   */
+  AMBIGUITY_WINDOW_HOURS: 23,
+  /**
+   * Each watchdog run records a heartbeat {epoch, run, at} in Redis. The
+   * hourly sweep treats a SENDING campaign whose last beat is older than this
+   * as having lost its chain. A healthy chain beats every ~60-120s (delay +
+   * run time), so 5 minutes leaves room for a run QStash is retrying. A false
+   * positive is harmless: the sweep re-arms the run the chain would arm next,
+   * and QStash collapses the two by dedup ID.
+   */
+  HEARTBEAT_STALE_SECONDS: 300,
+  /** How long a beat is kept: longer than any campaign can stay SENDING (the 23h window plus margin). */
+  HEARTBEAT_TTL_SECONDS: 172_800,
+  /** The hourly safety-net schedule (DISPATCH_FLOW s7). */
+  SWEEP_CRON: "0 * * * *",
+  /** Stable QStash schedule ID, so creating the schedule again updates it instead of adding a second. */
+  SWEEP_SCHEDULE_ID: "ecx-watchdog-sweep",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -119,5 +166,6 @@ export const ROUTES = {
     SEND_CHUNK: "/internal/jobs/send-chunk",
     CHUNK_FAILED: "/internal/jobs/chunk-failed",
     WATCHDOG: "/internal/jobs/watchdog",
+    WATCHDOG_SWEEP: "/internal/jobs/watchdog-sweep",
   },
 } as const;

@@ -15,7 +15,25 @@ const INSERT_BATCH_SIZE = 1000;
 const SUPPRESSION_QUERY_BATCH_SIZE = 1000;
 const MAX_ROW_ISSUES = 100;
 
-export type RowIssueType = 'INVALID_EMAIL' | 'DUPLICATE' | 'SUPPRESSED';
+export type IngestionMode = 'append' | 'replace';
+
+export type IngestionErrorCode = 'NOT_FOUND' | 'NOT_DRAFT' | 'REPLACE_EMPTY';
+
+export class IngestionError extends Error {
+  readonly code: IngestionErrorCode;
+
+  constructor(code: IngestionErrorCode, message: string) {
+    super(message);
+    this.name = 'IngestionError';
+    this.code = code;
+  }
+}
+
+export type RowIssueType =
+  | 'INVALID_EMAIL'
+  | 'DUPLICATE'
+  | 'SUPPRESSED'
+  | 'SYSTEM_ERROR';
 
 export interface RowIssue {
   row: number;
@@ -30,6 +48,7 @@ export interface IngestCampaignRecipientsInput {
   source: NodeJS.ReadableStream | Buffer;
   uploadedBy?: string | null;
   maxBytes?: number;
+  mode?: IngestionMode;
 }
 
 export interface IngestCampaignRecipientsResult {
@@ -41,6 +60,10 @@ export interface IngestCampaignRecipientsResult {
   rowsSuppressed: number;
   rowIssues: RowIssue[];
   rowIssuesTruncated: boolean;
+}
+
+export interface RemoveRecipientResult {
+  deletedId: string;
 }
 
 function finalizeIssues(allIssues: RowIssue[]): {
@@ -63,54 +86,92 @@ export async function ingestCampaignRecipients(
   input: IngestCampaignRecipientsInput,
   database = defaultDb,
 ): Promise<IngestCampaignRecipientsResult> {
+  const mode: IngestionMode = input.mode ?? 'append';
+
   const parsed = await parseRecipientUploadStream(
     input.filename,
     input.source,
     input.maxBytes ?? MAX_UPLOAD_BYTES,
   );
 
-  return database.transaction(async (tx) => {
-    const [campaign] = await tx
-      .select({
-        id: campaigns.id,
-        status: campaigns.status,
-      })
-      .from(campaigns)
-      .where(eq(campaigns.id, input.campaignId))
-      .for('update');
+  const [campaignCheck] = await database
+    .select({
+      id: campaigns.id,
+      status: campaigns.status,
+    })
+    .from(campaigns)
+    .where(eq(campaigns.id, input.campaignId));
 
-    if (!campaign) {
-      throw new Error(`Campaign not found: ${input.campaignId}`);
-    }
+  if (!campaignCheck) {
+    throw new IngestionError('NOT_FOUND', `Campaign not found: ${input.campaignId}`);
+  }
 
-    if (campaign.status !== 'DRAFT') {
-      throw new Error(
-        `Cannot ingest recipients for campaign ${input.campaignId} in status ${campaign.status}; expected DRAFT`,
-      );
-    }
+  if (campaignCheck.status !== 'DRAFT') {
+    throw new IngestionError(
+      'NOT_DRAFT',
+      `Cannot ingest recipients for campaign ${input.campaignId} in status ${campaignCheck.status}; expected DRAFT`,
+    );
+  }
 
-    const [uploadRow] = await tx
-      .insert(uploads)
-      .values({
-        campaignId: input.campaignId,
-        filename: input.filename,
-        totalRows: 0,
-        validRows: 0,
-        invalidRows: 0,
-        status: 'PROCESSING',
-        uploadedBy: input.uploadedBy ?? null,
-      })
-      .returning();
+  const [uploadRow] = await database
+    .insert(uploads)
+    .values({
+      campaignId: input.campaignId,
+      filename: input.filename,
+      totalRows: 0,
+      validRows: 0,
+      invalidRows: 0,
+      status: 'PROCESSING',
+      uploadedBy: input.uploadedBy ?? null,
+    })
+    .returning();
 
-    const uploadId = uploadRow!.id;
+  const uploadId = uploadRow!.id;
 
-    try {
+  try {
+    return await database.transaction(async (tx) => {
+      const [campaign] = await tx
+        .select({
+          id: campaigns.id,
+          status: campaigns.status,
+        })
+        .from(campaigns)
+        .where(eq(campaigns.id, input.campaignId))
+        .for('update');
+
+      if (!campaign) {
+        throw new IngestionError('NOT_FOUND', `Campaign not found: ${input.campaignId}`);
+      }
+
+      if (campaign.status !== 'DRAFT') {
+        throw new IngestionError(
+          'NOT_DRAFT',
+          `Cannot ingest recipients for campaign ${input.campaignId} in status ${campaign.status}; expected DRAFT`,
+        );
+      }
+
+      if (mode === 'replace') {
+        await tx
+          .delete(campaignRecipients)
+          .where(eq(campaignRecipients.campaignId, input.campaignId));
+
+        await tx
+          .update(campaigns)
+          .set({ totalRecipients: 0 })
+          .where(
+            and(
+              eq(campaigns.id, input.campaignId),
+              eq(campaigns.status, 'DRAFT'),
+            ),
+          );
+      }
+
+      // 1. Sort parser rejects into invalid vs duplicate-in-file
       const issues: RowIssue[] = [];
       let rowsInvalid = 0;
       let rowsDuplicate = 0;
       let rowsSuppressed = 0;
 
-      // 1. Sort parser rejects into invalid vs duplicate-in-file
       for (const bad of parsed.invalidRows) {
         if (bad.reason === 'DUPLICATE_EMAIL') {
           rowsDuplicate += 1;
@@ -223,6 +284,13 @@ export async function ingestCampaignRecipients(
 
       const rowsValid = insertedEmails.size;
       const rowsTotal = parsed.totalRowsRead;
+      if (mode === 'replace' && rowsValid === 0) {
+        throw new IngestionError(
+          'REPLACE_EMPTY',
+          `Replace upload for campaign ${input.campaignId} produced 0 valid recipients; existing recipients preserved`,
+        );
+      }
+
       const { rowIssues, rowIssuesTruncated } = finalizeIssues(issues);
 
       if (rowsValid > 0) {
@@ -260,23 +328,78 @@ export async function ingestCampaignRecipients(
         rowIssues,
         rowIssuesTruncated,
       };
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      await tx
-        .update(uploads)
-        .set({
-          status: 'FAILED',
-          rowIssues: [
-            {
-              row: 0,
-              type: 'INVALID_EMAIL',
-              rawValue: '',
-              detail: errorMessage,
-            },
-          ],
-        })
-        .where(eq(uploads.id, uploadId));
-      throw err;
+    });
+  } catch (err) {
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    await database
+      .update(uploads)
+      .set({
+        status: 'FAILED',
+        rowIssues: [
+          {
+            row: 0,
+            type: 'SYSTEM_ERROR',
+            rawValue: '',
+            detail: errorMessage,
+          },
+        ],
+      })
+      .where(eq(uploads.id, uploadId))
+      .catch(() => undefined);
+    throw err;
+  }
+}
+
+export async function removeRecipient(
+  campaignId: string,
+  recipientId: string,
+  database = defaultDb,
+): Promise<RemoveRecipientResult> {
+  return database.transaction(async (tx) => {
+    const [campaign] = await tx
+      .select({
+        id: campaigns.id,
+        status: campaigns.status,
+      })
+      .from(campaigns)
+      .where(eq(campaigns.id, campaignId))
+      .for('update');
+
+    if (!campaign) {
+      throw new IngestionError('NOT_FOUND', `Campaign not found: ${campaignId}`);
     }
+
+    if (campaign.status !== 'DRAFT') {
+      throw new IngestionError(
+        'NOT_DRAFT',
+        `Cannot remove recipient from campaign ${campaignId} in status ${campaign.status}; expected DRAFT`,
+      );
+    }
+
+    const [deleted] = await tx
+      .delete(campaignRecipients)
+      .where(
+        and(
+          eq(campaignRecipients.id, recipientId),
+          eq(campaignRecipients.campaignId, campaignId),
+        ),
+      )
+      .returning({ id: campaignRecipients.id });
+
+    if (!deleted) {
+      throw new IngestionError(
+        'NOT_FOUND',
+        `Recipient ${recipientId} not found in campaign ${campaignId}`,
+      );
+    }
+
+    await tx
+      .update(campaigns)
+      .set({
+        totalRecipients: sql`GREATEST(coalesce(${campaigns.totalRecipients}, 0) - 1, 0)`,
+      })
+      .where(eq(campaigns.id, campaignId));
+
+    return { deletedId: deleted.id };
   });
 }

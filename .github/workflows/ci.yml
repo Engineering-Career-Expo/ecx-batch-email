@@ -88,18 +88,15 @@ jobs:
       - name: Unit and integration tests
         run: npm test
 
-  # Not enabled yet: `npm --prefix apps/web run build` currently fails on unused
-  # imports in apps/web/src/App.tsx (TS6133). Add a web job once that is fixed:
-  #
-  # web:
-  #   name: Web - typecheck and build
-  #   runs-on: ubuntu-latest
-  #   timeout-minutes: 10
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: actions/setup-node@v4
-  #       with:
-  #         node-version: 22
-  #         cache: npm
-  #     - run: npm ci
-  #     - run: npm --prefix apps/web run build
+  web:
+    name: Web - typecheck and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm --prefix apps/web run build

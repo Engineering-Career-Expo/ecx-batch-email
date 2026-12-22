@@ -16,6 +16,7 @@ export {
   REJECTED_ADDRESS_PATTERN,
 } from "./mock-adapter.js";
 export type { MockBatchCall, MockBatchSenderOptions } from "./mock-adapter.js";
+export { createTestEmailSender, MockTestEmailSender } from "./test-sender.js";
 export { createResendClient, RESEND_API_BASE_URL } from "./resend-client.js";
 export type { RawBatchResponse, ResendClient } from "./resend-client.js";
 export type {
