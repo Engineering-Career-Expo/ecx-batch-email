@@ -50,6 +50,7 @@ export function SuppressionPage() {
 
   const user = useCurrentUser();
   const isAdmin = user.data?.user.role === "ADMIN";
+  const canOpenCampaigns = user.data?.user.role !== "TRACK_LEAD";
   const suppressions = useSuppressions({ status, reason, q });
   const items = suppressions.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = status !== "active" || reason !== undefined || q !== undefined;
@@ -207,7 +208,8 @@ export function SuppressionPage() {
                       <ReasonCell item={item} />
                     </TableCell>
                     <TableCell className="whitespace-nowrap py-4">
-                      <AddedCell item={item} />
+                      <p className="text-slate-600">{formatDate(item.createdAt)}</p>
+                      <CampaignSource item={item} linked={canOpenCampaigns} />
                     </TableCell>
                     <TableCell className="py-4 text-slate-600">{item.createdBy?.fullName ?? "Automatic"}</TableCell>
                     <TableCell className="py-4 pr-6 text-right">
@@ -234,6 +236,7 @@ export function SuppressionPage() {
                   <span className="text-slate-500">
                     {formatDate(item.createdAt)} · {item.createdBy?.fullName ?? "Automatic"}
                   </span>
+                  <CampaignSource item={item} linked={canOpenCampaigns} />
                 </div>
                 {optsBackIn(item) && <OptBackInHint />}
               </li>
@@ -286,16 +289,13 @@ function ReasonCell({ item }: { item: SuppressionItem }) {
   );
 }
 
-function AddedCell({ item }: { item: SuppressionItem }) {
+function CampaignSource({ item, linked }: { item: SuppressionItem; linked: boolean }) {
+  if (!item.sourceCampaignId) return null;
+  if (!linked) return <span className="block text-xs text-slate-500">From a campaign</span>;
   return (
-    <div className="space-y-1">
-      <p className="text-slate-600">{formatDate(item.createdAt)}</p>
-      {item.sourceCampaignId && (
-        <Link to={`/campaigns/${item.sourceCampaignId}`} className="text-xs font-medium text-primary hover:underline">
-          From a campaign
-        </Link>
-      )}
-    </div>
+    <Link to={`/campaigns/${item.sourceCampaignId}`} className="block text-xs font-medium text-primary hover:underline">
+      From a campaign
+    </Link>
   );
 }
 
