@@ -11,7 +11,7 @@ import {
   type MockApi,
 } from "./support/mock-api";
 
-function serveTemplates(api: MockApi, options: { createError?: boolean } = {}) {
+function serveTemplates(api: MockApi, options: { createError?: "domain" | "fields" } = {}) {
   const server = { previews: [] as { trackId: string | null }[], created: undefined as CreateCampaignInput | undefined };
   api.on("GET", "/templates", ({ query }) =>
     ok({ items: templates.filter((t) => t.trackId === null || t.trackId === query.get("trackId")) }),
@@ -33,8 +33,15 @@ function serveTemplates(api: MockApi, options: { createError?: boolean } = {}) {
   });
   api.on("POST", "/campaigns", ({ body }) => {
     server.created = body as CreateCampaignInput;
-    if (options.createError)
-      return apiError(400, "VALIDATION_FAILED", 'The sender domain "gmail.com" is not allowed. Use an address on: ecx.com.ng.');
+    if (options.createError === "domain")
+      return apiError(400, "VALIDATION_FAILED", 'The sender domain "gmail.com" is not allowed. Use an address on: ecx.com.ng.', {
+        reason: "SENDER_DOMAIN_NOT_ALLOWED",
+      });
+    if (options.createError === "fields")
+      return apiError(400, "VALIDATION_FAILED", "Request validation failed", {
+        formErrors: [],
+        fieldErrors: { replyToEmail: ["Invalid email"] },
+      });
     return ok({ campaign: { id: "c-new", name: server.created.name, status: "DRAFT" } }, 201);
   });
   return server;
@@ -99,7 +106,7 @@ test("checks the form, previews templates and creates the campaign", async ({ pa
 });
 
 test("shows an API error and stays on the form", async ({ page, api }) => {
-  const server = serveTemplates(api, { createError: true });
+  const server = serveTemplates(api, { createError: "domain" });
   await page.goto("/campaigns/new");
   await page.getByLabel("Campaign name").fill("Test");
   await audience(page).click();
@@ -110,6 +117,60 @@ test("shows an API error and stays on the form", async ({ page, api }) => {
   await expect(page.getByRole("alert").filter({ hasText: "sender domain" })).toBeVisible();
   expect(server.created).not.toHaveProperty("fromName");
   await expect(page).toHaveURL(/\/campaigns\/new$/);
+});
+
+test("links the track and template errors to their fields", async ({ page, api }) => {
+  serveTemplates(api);
+  await page.goto("/campaigns/new");
+  await page.getByRole("button", { name: "Create campaign" }).click();
+  await expect(audience(page)).toHaveAccessibleDescription("Choose who this campaign is for.");
+
+  await audience(page).click();
+  await page.getByRole("option", { name: "AI & Data" }).click();
+  await expect(page.getByRole("group", { name: "Template" })).toHaveAccessibleDescription("Pick a template.");
+});
+
+test("checks sender emails and puts API errors under the right field", async ({ page, api }) => {
+  const server = serveTemplates(api, { createError: "fields" });
+  await page.goto("/campaigns/new");
+  await page.getByLabel("Campaign name").fill("Test");
+  await audience(page).click();
+  await page.getByRole("option", { name: "AI & Data" }).click();
+  await page.getByText("Welcome email").click();
+  await page.getByText("Use a different sender").click();
+
+  const fromEmail = page.getByLabel("From email");
+  const replyTo = page.getByLabel("Reply-to email");
+  await fromEmail.fill("team@ecx");
+  await page.getByRole("button", { name: "Create campaign" }).click();
+  await expect(fromEmail).toHaveAttribute("aria-invalid", "true");
+  await expect(fromEmail).toHaveAccessibleDescription("Enter a valid email address.");
+  expect(server.created).toBeUndefined();
+
+  await fromEmail.fill("team@ecx.com.ng");
+  await expect(fromEmail).toHaveAttribute("aria-invalid", "false");
+  await replyTo.fill("hello@ecx.com.ng");
+  await page.getByRole("button", { name: "Create campaign" }).click();
+  await expect(replyTo).toHaveAccessibleDescription("Enter a valid email address.");
+  await expect(page.getByRole("alert").filter({ hasText: "Check the sender details above." })).toBeVisible();
+  await expect(page.getByText("Request validation failed")).toHaveCount(0);
+
+  await replyTo.fill("help@ecx.com.ng");
+  await expect(replyTo).toHaveAttribute("aria-invalid", "false");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("shows a sender domain error under the from email", async ({ page, api }) => {
+  serveTemplates(api, { createError: "domain" });
+  await page.goto("/campaigns/new");
+  await page.getByLabel("Campaign name").fill("Test");
+  await audience(page).click();
+  await page.getByRole("option", { name: "AI & Data" }).click();
+  await page.getByText("Welcome email").click();
+  await page.getByText("Use a different sender").click();
+  await page.getByLabel("From email").fill("team@gmail.com");
+  await page.getByRole("button", { name: "Create campaign" }).click();
+  await expect(page.getByLabel("From email")).toHaveAccessibleDescription(/sender domain "gmail.com" is not allowed/);
 });
 
 test("a track lead only gets their own tracks", async ({ page, api }) => {

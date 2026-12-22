@@ -26,9 +26,9 @@ interface MockRoute {
 
 export const ok = (body: unknown, status = 200): MockResponse => ({ status, body });
 
-export const apiError = (status: number, code: string, message: string): MockResponse => ({
+export const apiError = (status: number, code: string, message: string, details?: unknown): MockResponse => ({
   status,
-  body: { error: { code, message }, requestId: "req-test" },
+  body: { error: { code, message, details }, requestId: "req-test" },
 });
 
 export class MockApi {
