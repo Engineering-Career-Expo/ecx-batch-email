@@ -3,7 +3,7 @@ import { Navigate, Outlet, useLocation } from "react-router";
 import { Loader2, RotateCw, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useCurrentUser } from "@/hooks/use-auth";
-import { clearSession, getSession } from "@/lib/session";
+import { clearSession, getSession, onSessionEnded } from "@/lib/session";
 
 const MAX_TIMEOUT = 2 ** 31 - 1;
 
@@ -17,6 +17,8 @@ export function ProtectedRoute() {
   const session = getSession();
   const me = useCurrentUser();
   const expiresAt = session?.expiresAt;
+
+  useEffect(() => onSessionEnded(signOut), []);
 
   useEffect(() => {
     if (!expiresAt) return;
