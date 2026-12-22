@@ -393,11 +393,17 @@ describe.skipIf(!available)("campaign CRUD", () => {
 
       try {
         track(client as never);
-        await getCampaign(drizzle(client), c.id);
-        await client.begin(async (tx) => {
-          track(tx as never);
-          await getCampaign(drizzle(tx as never), c.id);
+        const begin = client.begin as unknown as (fn: (tx: never) => unknown) => Promise<unknown>;
+        Object.assign(client, {
+          begin: (fn: (tx: never) => unknown) =>
+            begin((tx) => {
+              track(tx);
+              return fn(tx);
+            }),
         });
+        const tracked = drizzle(client);
+        await getCampaign(tracked, c.id);
+        await tracked.transaction((tx) => getCampaign(tx, c.id));
       } finally {
         await client.end();
       }

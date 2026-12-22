@@ -431,7 +431,7 @@ export async function retryFailedChunks(
       });
     }
 
-    const epoch = await advanceEpoch(tx, campaignId, "SENDING");
+    const epoch = await advanceEpoch(tx, campaignId, { status: "SENDING" });
 
     const retried = await tx
       .update(dispatchChunks)
