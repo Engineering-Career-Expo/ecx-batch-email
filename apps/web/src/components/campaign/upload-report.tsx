@@ -1,4 +1,4 @@
-import { CheckCircle2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { RowIssueType, UploadReport } from "@/types/api";
@@ -18,16 +18,26 @@ export function UploadReportView({ report }: { report: UploadReport }) {
     { label: "Suppressed", value: report.rowsSuppressed, className: "text-slate-600" },
   ];
 
+  const noneAdded = report.rowsValid === 0;
+  const Icon = noneAdded ? AlertTriangle : CheckCircle2;
+
   return (
-    <section aria-label="Upload result" className="space-y-4 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4">
+    <section
+      aria-label="Upload result"
+      className={cn("space-y-4 rounded-2xl border p-4", noneAdded ? "border-amber-200 bg-amber-50/60" : "border-emerald-200 bg-emerald-50/50")}
+    >
       <div className="flex items-start gap-3">
-        <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+        <Icon className={cn("mt-0.5 h-5 w-5 shrink-0", noneAdded ? "text-amber-600" : "text-emerald-600")} />
         <div>
           <p className="font-medium">
             {formatNumber(report.rowsValid)} of {formatNumber(report.rowsTotal)} rows added
           </p>
           <p className="text-sm text-slate-500">
-            {report.rowIssues.length > 0 ? "The rows below were skipped." : "Every row made it in."}
+            {noneAdded
+              ? "No one was added. Fix the rows below and upload the file again."
+              : report.rowIssues.length > 0
+                ? "The rows below were skipped."
+                : "Every row made it in."}
           </p>
         </div>
       </div>
