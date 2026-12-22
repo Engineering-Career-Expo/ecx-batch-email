@@ -106,6 +106,7 @@ export function SuppressionPage() {
               type="search"
               aria-label="Search by email"
               placeholder="Search by email"
+              maxLength={254}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               className="h-11 rounded-xl border-slate-200 bg-white pl-10 shadow-sm"
