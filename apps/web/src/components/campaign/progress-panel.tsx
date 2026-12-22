@@ -11,6 +11,24 @@ import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Campaign, ChunkStatus } from "@/types/api";
 
+const BATCH_LEASE_MS = 120_000;
+
+function useFinishingBatch(campaign: Campaign) {
+  const pausedAt = new Date(campaign.updatedAt).getTime();
+  const waiting = campaign.status === "PAUSED" && campaign.chunks.byStatus.SENDING > 0;
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!waiting) return;
+    const left = pausedAt + BATCH_LEASE_MS - Date.now();
+    if (left <= 0) return;
+    const timer = window.setTimeout(() => setNow(Date.now()), left);
+    return () => window.clearTimeout(timer);
+  }, [waiting, pausedAt]);
+
+  return waiting && Math.max(now, Date.now()) < pausedAt + BATCH_LEASE_MS;
+}
+
 export function ProgressPanel({ campaign }: { campaign: Campaign }) {
   const { counters } = campaign;
   const total = counters.totalRecipients;
@@ -80,7 +98,7 @@ function Batches({ campaign }: { campaign: Campaign }) {
 }
 
 function StatusNote({ campaign }: { campaign: Campaign }) {
-  const inFlight = campaign.chunks.byStatus.SENDING;
+  const finishing = useFinishingBatch(campaign);
   switch (campaign.status) {
     case "SENDING":
       return (
@@ -89,7 +107,7 @@ function StatusNote({ campaign }: { campaign: Campaign }) {
         </Note>
       );
     case "PAUSED":
-      return inFlight > 0 ? (
+      return finishing ? (
         <Note tone="amber" icon={<Loader2 className="h-4 w-4 animate-spin" />}>
           Finishing in-flight batch…
         </Note>
