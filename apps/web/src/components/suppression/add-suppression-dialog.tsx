@@ -61,7 +61,7 @@ export function AddSuppressionDialog({ open, onClose, onAdded }: AddSuppressionD
         <form onSubmit={submit} noValidate className="space-y-5">
           <DialogHeader>
             <DialogTitle>Add to the suppression list</DialogTitle>
-            <DialogDescription>They won't get any campaign email from ECX until an admin removes them.</DialogDescription>
+            <DialogDescription>From the next batch on, they won't get campaign email from ECX until an admin removes them.</DialogDescription>
           </DialogHeader>
           <div className="space-y-2">
             <Label htmlFor="suppress-email">Email address</Label>
