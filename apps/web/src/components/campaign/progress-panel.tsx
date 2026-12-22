@@ -16,7 +16,6 @@ export function ProgressPanel({ campaign }: { campaign: Campaign }) {
   const total = counters.totalRecipients;
   const done = total - counters.pending;
   const percent = total > 0 ? Math.round((done / total) * 100) : 0;
-  const accepted = counters.sent + counters.delivered + counters.bounced + counters.complained;
   const extras = [
     { label: "waiting", value: counters.pending },
     { label: "suppressed", value: counters.suppressed },
@@ -37,7 +36,7 @@ export function ProgressPanel({ campaign }: { campaign: Campaign }) {
       </div>
 
       <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Metric label="Sent" value={accepted} tone="text-slate-900" />
+        <Metric label="Sent" value={counters.sent} tone="text-slate-900" />
         <Metric label="Delivered" value={counters.delivered} tone="text-emerald-600" />
         <Metric label="Bounced" value={counters.bounced} tone="text-ecx-red" />
         <Metric label="Failed" value={counters.failed} tone="text-ecx-red" />
