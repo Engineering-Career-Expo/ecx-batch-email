@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { AlertTriangle, ArrowLeft, SearchX } from "lucide-react";
+import { DispatchStartedNotice } from "@/components/campaign/dispatch-started-notice";
 import { DraftActions } from "@/components/campaign/draft-actions";
 import { RetryDispatchNotice } from "@/components/campaign/retry-dispatch-notice";
 import { SendPanel } from "@/components/campaign/send-panel";
@@ -82,6 +83,7 @@ export function CampaignPage() {
             </>
           ) : (
             <>
+              <DispatchStartedNotice campaign={data} />
               <RetryDispatchNotice campaign={data} />
               <SectionCard title="Progress">
                 <p className="text-sm text-slate-500">This campaign has been sent to {formatNumber(data.totalRecipients)} recipients.</p>
