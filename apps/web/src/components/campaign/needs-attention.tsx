@@ -16,6 +16,7 @@ export function NeedsAttention({ campaign }: { campaign: Campaign }) {
   const failed = campaign.chunks.byStatus.FAILED;
   const review = campaign.chunks.byStatus.NEEDS_REVIEW;
   const canRetry = failed > 0 && (campaign.status === "SENDING" || campaign.status === "COMPLETED_WITH_ERRORS");
+  const paused = campaign.status === "PAUSED" || campaign.status === "PAUSED_ERROR";
   const { reset } = retry;
 
   useEffect(() => reset(), [campaign.status, reset]);
@@ -44,6 +45,8 @@ export function NeedsAttention({ campaign }: { campaign: Campaign }) {
           </li>
         )}
       </ul>
+
+      {failed > 0 && paused && <p className="text-sm font-medium text-slate-700">Resume the campaign first, then you can retry these.</p>}
 
       {retry.data && (
         <div className="space-y-2">
