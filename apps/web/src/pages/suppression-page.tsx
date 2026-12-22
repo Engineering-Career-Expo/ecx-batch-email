@@ -82,6 +82,7 @@ export function SuppressionPage() {
   }
 
   const canRemove = (item: SuppressionItem) => isAdmin && item.removedAt === null && REMOVABLE.includes(item.reason);
+  const optsBackIn = (item: SuppressionItem) => isAdmin && item.removedAt === null && !REMOVABLE.includes(item.reason);
 
   return (
     <div className="space-y-6">
@@ -211,6 +212,7 @@ export function SuppressionPage() {
                     <TableCell className="py-4 text-slate-600">{item.createdBy?.fullName ?? "Automatic"}</TableCell>
                     <TableCell className="py-4 pr-6 text-right">
                       {canRemove(item) && <RemoveButton item={item} onClick={() => setRemoving(item)} />}
+                      {optsBackIn(item) && <OptBackInHint />}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -233,6 +235,7 @@ export function SuppressionPage() {
                     {formatDate(item.createdAt)} · {item.createdBy?.fullName ?? "Automatic"}
                   </span>
                 </div>
+                {optsBackIn(item) && <OptBackInHint />}
               </li>
             ))}
           </ul>
@@ -294,6 +297,10 @@ function AddedCell({ item }: { item: SuppressionItem }) {
       )}
     </div>
   );
+}
+
+function OptBackInHint() {
+  return <p className="text-xs text-slate-400">Only the person can opt back in</p>;
 }
 
 function RemoveButton({ item, onClick }: { item: SuppressionItem; onClick: () => void }) {
