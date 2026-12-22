@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { useLogin } from "@/hooks/use-auth";
 import { ApiError } from "@/lib/api";
 import { getSession } from "@/lib/session";
+import { isEmail } from "@/lib/utils";
 
 const fieldClass =
   "h-12 rounded-xl border-slate-200 bg-slate-50 pl-11 text-base shadow-none transition-colors focus-visible:bg-white focus-visible:ring-2 focus-visible:ring-primary/30 md:text-sm";
@@ -16,6 +17,8 @@ const fieldClass =
 function errorMessage(error: unknown): string {
   if (error instanceof ApiError && error.status === 429)
     return "Too many attempts. Try again in a few minutes.";
+  if (error instanceof ApiError && error.status === 400)
+    return "Check your email address and password, then try again.";
   if (error instanceof ApiError && error.status === 401) return error.message;
   if (error instanceof ApiError && error.code === "NETWORK_ERROR") return error.message;
   return "Something went wrong. Please try again.";
@@ -28,12 +31,20 @@ export function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
   const from = (location.state as { from?: string } | null)?.from ?? "/campaigns";
 
   if (getSession() && !login.isSuccess) return <Navigate to="/campaigns" replace />;
 
+  const error = emailError ?? (login.isError ? errorMessage(login.error) : null);
+
   function onSubmit(event: FormEvent) {
     event.preventDefault();
+    if (!isEmail(email.trim())) {
+      login.reset();
+      setEmailError("Enter a valid email address.");
+      return;
+    }
     login.mutate(
       { email: email.trim(), password },
       { onSuccess: () => navigate(from === "/login" ? "/campaigns" : from, { replace: true }) },
@@ -67,13 +78,13 @@ export function LoginPage() {
             </p>
 
             <form className="mt-8 space-y-5" onSubmit={onSubmit} noValidate>
-              {login.isError && (
+              {error && (
                 <div
                   role="alert"
                   className="flex items-start gap-2 rounded-xl border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive"
                 >
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{errorMessage(login.error)}</span>
+                  <span>{error}</span>
                 </div>
               )}
               <div className="space-y-2">
@@ -90,7 +101,10 @@ export function LoginPage() {
                     placeholder="you@ecx.com.ng"
                     required
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      setEmailError(null);
+                    }}
                     className={fieldClass}
                   />
                 </div>
