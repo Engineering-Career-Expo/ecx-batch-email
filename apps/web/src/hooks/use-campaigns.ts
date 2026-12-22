@@ -15,9 +15,10 @@ export const campaignKeys = {
 
 const PAGE_SIZE = 24;
 
-export function useCampaigns(filters: CampaignFilters) {
+export function useCampaigns(filters: CampaignFilters, enabled = true) {
   return useInfiniteQuery({
     queryKey: campaignKeys.list(filters),
+    enabled,
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ limit: String(PAGE_SIZE) });
       if (filters.status) params.set("status", filters.status);

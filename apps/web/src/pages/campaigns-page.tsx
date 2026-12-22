@@ -34,10 +34,14 @@ export function CampaignsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawStatus = searchParams.get("status");
   const status = isCampaignStatus(rawStatus) ? rawStatus : undefined;
-  const trackId = searchParams.get("track") ?? undefined;
+  const trackParam = searchParams.get("track");
 
   const tracks = useTracks();
-  const campaigns = useCampaigns({ status, trackId });
+  const showTrackFilter = (tracks.data?.length ?? 0) > 1;
+  const trackId = showTrackFilter
+    ? tracks.data?.find((track) => track.id === trackParam)?.id
+    : undefined;
+  const campaigns = useCampaigns({ status, trackId }, trackParam === null || !tracks.isPending);
   const trackById = new Map((tracks.data ?? []).map((track) => [track.id, track]));
   const items = campaigns.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = status !== undefined || trackId !== undefined;
@@ -95,7 +99,7 @@ export function CampaignsPage() {
           </div>
         </div>
 
-        {(tracks.data?.length ?? 0) > 1 && (
+        {showTrackFilter && (
           <Select value={trackId ?? ALL_TRACKS} onValueChange={(value) => setFilter("track", value === ALL_TRACKS ? undefined : value)}>
             <SelectTrigger
               aria-label="Filter by track"
