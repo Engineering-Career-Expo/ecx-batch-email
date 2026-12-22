@@ -68,7 +68,7 @@ export function CampaignPage() {
                 done={data.totalRecipients > 0}
                 hint={data.totalRecipients > 0 ? `${formatNumber(data.totalRecipients)} on the list` : undefined}
               >
-                <UploadPanel campaignId={data.id} hasRecipients={data.totalRecipients > 0} />
+                <UploadPanel campaign={data} />
               </SectionCard>
               <SectionCard step={2} title="Test and send">
                 <p className="flex items-center gap-3 rounded-2xl bg-slate-50 px-4 py-4 text-sm text-slate-500">

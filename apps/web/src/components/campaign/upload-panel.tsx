@@ -4,13 +4,18 @@ import { ErrorNote } from "@/components/error-note";
 import { Button } from "@/components/ui/button";
 import { UploadReportView } from "@/components/campaign/upload-report";
 import { useUploadRecipients } from "@/hooks/use-campaigns";
+import { useTemplatePreview, useTemplates } from "@/hooks/use-templates";
 import { getErrorMessage } from "@/lib/api";
 import { formatFileSize } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import type { Campaign } from "@/types/api";
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const ACCEPTED = [".csv", ".xlsx"];
-const SAMPLE_CSV = "email,full_name\nada@example.com,Ada Okafor\ntunde@example.com,Tunde Bello\n";
+const SAMPLE_PEOPLE = [
+  ["ada@example.com", "Ada Okafor"],
+  ["tunde@example.com", "Tunde Bello"],
+];
 
 function checkFile(file: File): string | undefined {
   const name = file.name.toLowerCase();
@@ -20,8 +25,19 @@ function checkFile(file: File): string | undefined {
   return undefined;
 }
 
-function downloadSample() {
-  const url = URL.createObjectURL(new Blob([SAMPLE_CSV], { type: "text/csv" }));
+function csvCell(value: unknown): string {
+  const text = value === undefined || value === null ? "" : String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function sampleCsv(columns: string[], sampleData: Record<string, unknown> = {}): string {
+  const header = ["email", "full_name", ...columns];
+  const rows = SAMPLE_PEOPLE.map((person) => [...person, ...columns.map((column) => sampleData[column])]);
+  return [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n") + "\n";
+}
+
+function downloadSample(csv: string) {
+  const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   const link = document.createElement("a");
   link.href = url;
   link.download = "ecx-recipients-sample.csv";
@@ -29,12 +45,17 @@ function downloadSample() {
   URL.revokeObjectURL(url);
 }
 
-export function UploadPanel({ campaignId, hasRecipients }: { campaignId: string; hasRecipients: boolean }) {
+export function UploadPanel({ campaign }: { campaign: Campaign }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
   const [fileError, setFileError] = useState<string>();
   const [dragging, setDragging] = useState(false);
-  const upload = useUploadRecipients(campaignId);
+  const upload = useUploadRecipients(campaign.id);
+  const templates = useTemplates(campaign.trackId);
+  const template = templates.data?.find((item) => item.latestVersion?.id === campaign.templateVersionId);
+  const columns = template?.latestVersion?.requiredVariables ?? [];
+  const preview = useTemplatePreview(columns.length > 0 ? template?.id : undefined, campaign.trackId);
+  const hasRecipients = campaign.totalRecipients > 0;
 
   function choose(next: File | undefined) {
     upload.reset();
@@ -110,7 +131,7 @@ export function UploadPanel({ campaignId, hasRecipients }: { campaignId: string;
       {upload.isError && <ErrorNote message={getErrorMessage(upload.error)} />}
 
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <button type="button" onClick={downloadSample} className="inline-flex items-center justify-center gap-1.5 text-sm font-medium text-slate-500 hover:text-primary">
+        <button type="button" onClick={() => downloadSample(sampleCsv(columns, preview.data?.sampleData))} className="inline-flex items-center justify-center gap-1.5 text-sm font-medium text-slate-500 hover:text-primary">
           <Download className="h-4 w-4" />
           Download a sample file
         </button>
@@ -124,10 +145,28 @@ export function UploadPanel({ campaignId, hasRecipients }: { campaignId: string;
           {upload.isPending ? "Checking your list…" : hasRecipients ? "Add these recipients" : "Upload recipients"}
         </Button>
       </div>
-      <p className="text-xs text-slate-500">
-        Your sheet needs an <code className="rounded bg-slate-100 px-1">email</code> column. A{" "}
-        <code className="rounded bg-slate-100 px-1">full_name</code> column is optional. Uploading again adds to the list and skips duplicates.
-      </p>
+      <div className="space-y-2 text-xs text-slate-500">
+        <p>
+          Your sheet needs an <Column name="email" /> column. A <Column name="full_name" /> column is optional. Uploading again adds to the list and
+          skips duplicates.
+        </p>
+        {columns.length > 0 && (
+          <p>
+            This template also uses{" "}
+            {columns.map((column, index) => (
+              <span key={column}>
+                {index > 0 && (index === columns.length - 1 ? " and " : ", ")}
+                <Column name={column} />
+              </span>
+            ))}
+            . Add {columns.length === 1 ? "that column" : "those columns"} too, or that part of the email will be blank.
+          </p>
+        )}
+      </div>
     </div>
   );
+}
+
+function Column({ name }: { name: string }) {
+  return <code className="rounded bg-slate-100 px-1 text-slate-700">{name}</code>;
 }
