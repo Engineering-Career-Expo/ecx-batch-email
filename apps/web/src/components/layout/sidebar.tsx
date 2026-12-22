@@ -106,7 +106,7 @@ export function Sidebar({ links, collapsed }: { links: NavItem[]; collapsed: boo
             >
               <Icon className="h-5 w-5" />
               <span
-                role="tooltip"
+                aria-hidden="true"
                 className="pointer-events-none absolute left-full top-1/2 ml-8 -translate-x-1 -translate-y-1/2 whitespace-nowrap rounded-lg bg-ecx-navy px-3 py-1.5 text-xs font-medium text-white opacity-0 shadow-xl shadow-slate-900/20 transition-all duration-150 group-hover:translate-x-0 group-hover:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:opacity-100"
               >
                 <span className="absolute -left-1 top-1/2 h-2 w-2 -translate-y-1/2 rotate-45 rounded-[1px] bg-ecx-navy" />
