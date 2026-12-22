@@ -5,6 +5,7 @@ import { campaigns } from "../../db/schema.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
 import { CHUNK_SIZE, planCampaignChunks } from "../ingestion/chunk-planner.js";
+import { findMissingRequiredVariables, type MissingVariable } from "../templates/required-variables.js";
 import { isSenderDomainAllowed } from "./control-config.js";
 import type { ControlDeps, ControlSettings, Database } from "./ports.js";
 import { armWatchdogAndPublish } from "./publish-planned.js";
@@ -14,7 +15,8 @@ import { chunkSummary, countChunks, countRecipients, currentEpoch, type Campaign
  * POST /api/v1/campaigns/:id/dispatch (PRD v2 s3.2, DISPATCH_FLOW s1-2).
  *
  *   1. Preconditions: DRAFT, release gate, a test send of the current
- *      template version, at least one PENDING recipient.
+ *      template version, at least one PENDING recipient, and a value for
+ *      every required template variable on each of them.
  *   2. One transaction: lock the campaign, plan chunks (PLANNED), set SENDING.
  *   3. After commit: arm the watchdog, then publish PLANNED chunks.
  *   4. 202 with chunk count and ETA.
@@ -32,6 +34,7 @@ export const DISPATCH_CONFLICT = {
   SENDER_DOMAIN_NOT_ALLOWED: "SENDER_DOMAIN_NOT_ALLOWED",
   TEST_SEND_REQUIRED: "TEST_SEND_REQUIRED",
   NO_RECIPIENTS: "NO_RECIPIENTS",
+  MISSING_REQUIRED_VARIABLES: "MISSING_REQUIRED_VARIABLES",
   NO_SENDABLE_RECIPIENTS: "NO_SENDABLE_RECIPIENTS",
 } as const;
 
@@ -57,6 +60,17 @@ export const dispatchBlockers = {
     blocker(DISPATCH_CONFLICT.INVALID_STATUS, `A ${status} campaign cannot be dispatched.`, { status }),
   alreadyDispatched: () => blocker(DISPATCH_CONFLICT.ALREADY_DISPATCHED, "This campaign has already been dispatched."),
   noRecipients: () => blocker(DISPATCH_CONFLICT.NO_RECIPIENTS, "The campaign has no pending recipients."),
+  /** `variables` as findMissingRequiredVariables returns them: non-empty, most-missing first. */
+  missingRequiredVariables: (variables: readonly MissingVariable[]) => {
+    const [only] = variables;
+    const message =
+      variables.length === 1 && only
+        ? `${only.missing} ${only.missing === 1 ? "recipient has" : "recipients have"} no value for ${only.name}.`
+        : `Some recipients are missing required values: ${variables.map((v) => `${v.name} (${v.missing})`).join(", ")}.`;
+    return blocker(DISPATCH_CONFLICT.MISSING_REQUIRED_VARIABLES, message, {
+      variables: variables.map(({ name, missing }) => ({ name, missing })),
+    });
+  },
   noSendableRecipients: (suppressedCount: number) =>
     blocker(DISPATCH_CONFLICT.NO_SENDABLE_RECIPIENTS, "Every pending recipient is on the suppression list.", {
       suppressedCount,
@@ -199,6 +213,14 @@ async function planAndLaunch(
 
     if ((await countRecipients(tx, campaignId, "PENDING")) === 0) {
       throw refuse(dispatchBlockers.noRecipients());
+    }
+
+    // Under the lock, not in the pre-check: the template can be swapped for
+    // one with stricter requirements after the sheet was uploaded, and the
+    // renderer would send the gaps as empty strings.
+    const missing = await findMissingRequiredVariables(tx, campaignId, locked.templateVersionId);
+    if (missing.length > 0) {
+      throw refuse(dispatchBlockers.missingRequiredVariables(missing));
     }
 
     // Mary's planner opens its own transaction; given ours, drizzle runs it as
