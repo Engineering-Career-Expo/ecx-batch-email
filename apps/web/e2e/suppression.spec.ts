@@ -74,6 +74,10 @@ test("lists active entries with reasons and admin-only remove", async ({ page, a
   await expect(table.getByRole("button", { name: /^Remove / })).toHaveCount(25);
   await expect(table.getByRole("button", { name: "Remove blocked1@example.com" })).toHaveCount(0);
   await expect(table.getByRole("link", { name: "From a campaign" }).first()).toHaveAttribute("href", "/campaigns/c-1");
+  const complaint = table.locator("tr", { hasText: "blocked1@example.com" });
+  await expect(complaint.getByText("Only the person can opt back in")).toBeVisible();
+  await expect(table.locator("tr", { hasText: "blocked0@example.com" }).getByText("Only the person can opt back in")).toHaveCount(0);
+  await expect(page.getByLabel("Search by email")).toHaveAttribute("maxlength", "254");
 
   await page.getByRole("button", { name: "Load more" }).click();
   await expect(page.getByText("blocked54@example.com").first()).toBeVisible();
@@ -133,6 +137,7 @@ test("adds an email with a note", async ({ page, api }) => {
 
   await page.getByRole("button", { name: "Add email" }).click();
   const dialog = page.getByRole("dialog");
+  await expect(dialog.getByText("From the next batch on, they won't get campaign email from ECX until an admin removes them.")).toBeVisible();
   await dialog.getByRole("button", { name: "Add to list" }).click();
   await expect(dialog.getByText("Enter a valid email address.")).toBeVisible();
   expect(server.posted).toBeUndefined();
@@ -157,6 +162,9 @@ test("a track lead can add but not remove", async ({ page, api }) => {
   await expect(page.getByText("blocked0@example.com").first()).toBeVisible();
   await expect(page.getByRole("button", { name: /^Remove / })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Add email" })).toHaveCount(1);
+  await expect(page.getByText("Only the person can opt back in")).toHaveCount(0);
+  await expect(page.locator("table").getByText("From a campaign").first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "From a campaign" })).toHaveCount(0);
 });
 
 test("shows the empty state", async ({ page, api }) => {
@@ -173,6 +181,9 @@ test.describe("on a phone", () => {
     await page.goto("/suppression");
     await expect(page.locator("ul li", { hasText: "blocked0@example.com" })).toBeVisible();
     await expect(page.locator("table")).toBeHidden();
+    const card = page.locator("ul li", { hasText: "blocked0@example.com" });
+    await expect(card.getByRole("link", { name: "From a campaign" })).toHaveAttribute("href", "/campaigns/c-1");
+    await expect(page.locator("ul li", { hasText: "blocked1@example.com" }).getByText("Only the person can opt back in")).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
 });
