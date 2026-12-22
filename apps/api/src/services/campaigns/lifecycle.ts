@@ -76,17 +76,21 @@ async function countInFlight(q: Queryable, campaignId: string): Promise<number> 
 }
 
 /**
- * Opens a new epoch for a republish: campaigns.epoch + 1, optionally with a
- * status change in the same statement. Only the chunks the caller republishes
+ * Opens a new epoch for a republish: campaigns.epoch + 1, optionally with
+ * other campaign changes in the same statement. Only the chunks the caller republishes
  * are then stamped with it; every other chunk keeps its epoch, and with it the
  * dedup ID of its live QStash message. Each resume or retry therefore gets a
  * strictly higher epoch, so fresh dedup IDs for its chunks and its watchdog,
  * even when it resets no chunk. The caller must hold the campaign row lock.
  */
-async function advanceEpoch(tx: Transaction, campaignId: string, status?: CampaignStatus): Promise<number> {
+async function advanceEpoch(
+  tx: Transaction,
+  campaignId: string,
+  changes: Pick<typeof campaigns.$inferInsert, "status" | "lastError"> = {}
+): Promise<number> {
   const [row] = await tx
     .update(campaigns)
-    .set({ epoch: sql`${campaigns.epoch} + 1`, ...(status ? { status } : {}), updatedAt: sql`now()` })
+    .set({ epoch: sql`${campaigns.epoch} + 1`, ...changes, updatedAt: sql`now()` })
     .where(eq(campaigns.id, campaignId))
     .returning({ epoch: campaigns.epoch });
   if (!row) throw new NotFoundError("Campaign not found");
@@ -167,7 +171,8 @@ export async function resumeCampaign(
     if (current === "SENDING") return null;
     if (current !== "PAUSED" && current !== "PAUSED_ERROR") throw invalidStatus("resumed", current);
 
-    const epoch = await advanceEpoch(tx, campaignId, "SENDING");
+    // The pause reason no longer holds. Kept, it would resurface on a later manual pause.
+    const epoch = await advanceEpoch(tx, campaignId, { status: "SENDING", lastError: null });
     const reset = await tx
       .update(dispatchChunks)
       .set({ status: "PLANNED", epoch, qstashMessageId: null, leaseUntil: null, updatedAt: sql`now()` })
