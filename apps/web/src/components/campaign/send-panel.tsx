@@ -18,6 +18,8 @@ function blockerMessage(blocker: DispatchBlocker, campaign: Campaign) {
       return "Everyone on your list is suppressed, so there's no one to send to.";
     case "RELEASE_GATE":
       return "Sending is locked until the sender domain passes its SPF, DKIM and DMARC checks. An admin needs to sort this out.";
+    case "MISSING_REQUIRED_VARIABLES":
+      return "Some people on your list are missing columns this template needs, so parts of their email would be blank. Check the columns under Recipients.";
     case "SENDER_DOMAIN_NOT_ALLOWED":
       return "The sender address isn't on an allowed domain. Ask an admin to check the sender settings.";
     default:
