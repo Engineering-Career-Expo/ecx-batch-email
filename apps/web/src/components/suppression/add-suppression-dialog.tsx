@@ -7,9 +7,9 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAddSuppression } from "@/hooks/use-suppression";
 import { getErrorMessage } from "@/lib/api";
+import { isEmail } from "@/lib/utils";
 import type { AddSuppressionResult } from "@/types/api";
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const NOTE_LIMIT = 500;
 
 interface AddSuppressionDialogProps {
@@ -36,7 +36,7 @@ export function AddSuppressionDialog({ open, onClose, onAdded }: AddSuppressionD
   function submit(event: FormEvent) {
     event.preventDefault();
     const trimmed = email.trim();
-    if (!EMAIL_PATTERN.test(trimmed)) {
+    if (!isEmail(trimmed)) {
       setEmailError("Enter a valid email address.");
       return;
     }
