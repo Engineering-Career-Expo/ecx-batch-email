@@ -2,6 +2,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { campaignRecipients, campaigns, suppressionList } from "../../db/schema.js";
 import { NotFoundError } from "../../lib/errors.js";
 import { CHUNK_SIZE } from "../ingestion/chunk-planner.js";
+import { findMissingRequiredVariables } from "../templates/required-variables.js";
 import {
   TEST_GATE_COLUMNS,
   dispatchBlockers,
@@ -85,8 +86,13 @@ async function blockersFor(
   const blockers = [...releaseGateBlockers(deps.settings)];
   const testSend = testSendBlocker(campaign);
   if (testSend) blockers.push(testSend);
-  if (counts.pending === 0) blockers.push(dispatchBlockers.noRecipients());
-  else if (counts.pending === counts.suppressed) blockers.push(dispatchBlockers.noSendableRecipients(counts.suppressed));
+  if (counts.pending === 0) {
+    blockers.push(dispatchBlockers.noRecipients());
+  } else {
+    const missing = await findMissingRequiredVariables(deps.db, campaignId, campaign.templateVersionId);
+    if (missing.length > 0) blockers.push(dispatchBlockers.missingRequiredVariables(missing));
+    if (counts.pending === counts.suppressed) blockers.push(dispatchBlockers.noSendableRecipients(counts.suppressed));
+  }
   return { retryDispatch: false, blockers };
 }
 

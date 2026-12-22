@@ -86,6 +86,8 @@ export function createControlPlaneFixtures(label: string) {
   type Who = keyof typeof principals;
 
   const tokens = {} as Record<Who, string>;
+  // v1 and v2 take 1 and 2; createVersion numbers from here.
+  let nextVersionNumber = 3;
   const createdCampaigns: string[] = [];
   const suppressedEmails: string[] = [];
 
@@ -159,6 +161,30 @@ export function createControlPlaneFixtures(label: string) {
       `;
     }
     return { id, email: (position: number) => `${emailPrefix}${position}@ecx.test` };
+  }
+
+  /**
+   * Another version of the fixture template whose variables_schema declares
+   * `requiredVariables`. Removed in teardown with the template's other versions.
+   */
+  async function createVersion(requiredVariables: string[]) {
+    const id = randomUUID();
+    const schema = { variables: requiredVariables, requiredVariables };
+    await sql`
+      insert into template_versions (id, template_id, version_number, subject, mjml_content, compiled_html, variables_schema)
+      values (${id}, ${ids.template}, ${nextVersionNumber++}, 'Hi {{full_name}}', '<mjml></mjml>',
+              '<p>Hi {{full_name}}</p>', ${sql.json(schema)})
+    `;
+    return id;
+  }
+
+  /** Merges `data` into the merge_data of the recipients at `positions` (all of them when omitted). */
+  async function setMergeData(campaignId: string, data: Record<string, unknown>, positions?: number[]) {
+    await sql`
+      update campaign_recipients set merge_data = merge_data || ${sql.json(data as Record<string, string>)}
+      where campaign_id = ${campaignId}
+        ${positions ? sql`and position in ${sql(positions)}` : sql``}
+    `;
   }
 
   async function suppress(...emails: string[]) {
@@ -246,6 +272,8 @@ export function createControlPlaneFixtures(label: string) {
     setup,
     teardown,
     createCampaign,
+    createVersion,
+    setMergeData,
     suppress,
     campaignStatus,
     chunksOf,
