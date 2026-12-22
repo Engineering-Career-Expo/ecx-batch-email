@@ -6,11 +6,12 @@ import { getErrorMessage } from "@/lib/api";
 import type { Campaign } from "@/types/api";
 
 export function RetryDispatchNotice({ campaign }: { campaign: Campaign }) {
-  const preview = useDispatchPreview(campaign.id, campaign.status === "SENDING");
+  const sending = campaign.status === "SENDING";
+  const preview = useDispatchPreview(campaign.id, sending, sending ? 10_000 : false);
   const dispatch = useDispatchCampaign(campaign.id);
   const last = useLastDispatch(campaign.id);
 
-  if (campaign.status !== "SENDING" || !preview.data?.retryDispatch) return null;
+  if (!sending || !preview.data?.retryDispatch) return null;
 
   return (
     <section className="space-y-3 rounded-3xl border border-amber-200 bg-amber-50 p-5 sm:p-6">
