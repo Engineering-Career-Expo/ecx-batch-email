@@ -27,7 +27,14 @@ export function ProtectedRoute() {
     return () => clearTimeout(timer);
   }, [expiresAt]);
 
-  if (!session) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  if (!session)
+    return (
+      <Navigate
+        to="/login"
+        replace
+        state={{ from: location.pathname + location.search + location.hash }}
+      />
+    );
   if (!me.data && me.isError)
     return <SessionError retrying={me.isFetching} onRetry={() => void me.refetch()} />;
   if (!me.data)
