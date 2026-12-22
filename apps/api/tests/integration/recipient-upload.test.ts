@@ -9,7 +9,8 @@ import { createControlPlaneFixtures } from "../helpers/control-plane.js";
 import { databaseAvailable } from "../helpers/db.js";
 
 /**
- * POST /api/v1/campaigns/:id/recipients/upload against real Postgres.
+ * POST /api/v1/campaigns/:id/recipients/upload and
+ * DELETE /api/v1/campaigns/:id/recipients/:recipientId against real Postgres.
  *
  * The route returns the ingestion service's audit object unchanged; the first
  * block pins that object as agreed in Contract 4 (Mary's service,
@@ -26,10 +27,15 @@ const suppressed: string[] = [];
 
 const uploadPath = (campaignId: string) => `/api/v1/campaigns/${campaignId}/recipients/upload`;
 
-function upload(campaignId: string, file: Buffer | null, filename = "recipients.csv", opts: { who?: "admin" | "lead"; field?: string; to?: Express } = {}) {
-  const req = request(opts.to ?? app).post(uploadPath(campaignId)).set("authorization", f.bearer(opts.who ?? "admin"));
+function upload(campaignId: string, file: Buffer | null, filename = "recipients.csv", opts: { who?: "admin" | "lead"; field?: string; to?: Express; query?: string } = {}) {
+  const req = request(opts.to ?? app).post(uploadPath(campaignId) + (opts.query ?? "")).set("authorization", f.bearer(opts.who ?? "admin"));
   return file ? req.attach(opts.field ?? "file", file, filename) : req;
 }
+
+const recipientPath = (campaignId: string, recipientId: string) => `/api/v1/campaigns/${campaignId}/recipients/${recipientId}`;
+
+const remove = (campaignId: string, recipientId: string, who: "admin" | "lead" = "admin") =>
+  request(app).delete(recipientPath(campaignId, recipientId)).set("authorization", f.bearer(who));
 
 const csv = (...lines: string[]) => Buffer.from(["email,full_name", ...lines].join("\n"), "utf8");
 const addr = (label: string) => `${label}-${randomUUID().slice(0, 8)}@ecx.test`;
@@ -50,6 +56,12 @@ const recipientEmails = async (campaignId: string) =>
   (await sql<{ email: string; position: number }[]>`
     select email, position from campaign_recipients where campaign_id = ${campaignId} order by position
   `);
+
+const recipientIds = async (campaignId: string) =>
+  (await sql<{ id: string }[]>`select id from campaign_recipients where campaign_id = ${campaignId} order by position`).map((r) => r.id);
+
+const totalRecipients = async (campaignId: string) =>
+  (await sql<{ n: number }[]>`select total_recipients as n from campaigns where id = ${campaignId}`)[0]!.n;
 
 const uploadCount = async (campaignId: string) =>
   (await sql<{ n: number }[]>`select count(*)::int as n from uploads where campaign_id = ${campaignId}`)[0]!.n;
@@ -167,6 +179,123 @@ describe.skipIf(!available)("recipient upload", () => {
       expect((await upload(c.id, Buffer.alloc(0))).status).toBe(400);
       expect((await upload(c.id, csv(`${addr("w")},W`), "r.csv", { field: "upload" })).status).toBe(400);
       expect(await uploadCount(c.id)).toBe(0);
+    });
+  });
+
+  describe("mode", () => {
+    it("replaces the whole list with ?mode=replace", async () => {
+      const c = await f.createCampaign({ recipients: 0 });
+      const [a, b, d] = [addr("old1"), addr("both"), addr("new1")];
+      expect((await upload(c.id, csv(`${a},A`, `${b},B`))).status).toBe(201);
+
+      const res = await upload(c.id, csv(`${d},D`, `${b},B`), "r.csv", { query: "?mode=replace" });
+
+      expect(res.status).toBe(201);
+      // An address on both lists is a new recipient, not a duplicate of the old one.
+      expect(res.body).toMatchObject({ rowsTotal: 2, rowsValid: 2, rowsDuplicate: 0 });
+      expect((await recipientEmails(c.id)).map((r) => [r.email, r.position])).toEqual([[d, 1], [b, 2]]);
+      expect(await totalRecipients(c.id)).toBe(2);
+    });
+
+    it("appends with an explicit ?mode=append", async () => {
+      const c = await f.createCampaign({ recipients: 0 });
+      const [a, b] = [addr("a1"), addr("a2")];
+      expect((await upload(c.id, csv(`${a},A`))).status).toBe(201);
+      expect((await upload(c.id, csv(`${b},B`), "r.csv", { query: "?mode=append" })).status).toBe(201);
+
+      expect((await recipientEmails(c.id)).map((r) => r.email)).toEqual([a, b]);
+      expect(await totalRecipients(c.id)).toBe(2);
+    });
+
+    it("rejects a replacement with no valid recipients with 400 and keeps the list", async () => {
+      const c = await f.createCampaign({ recipients: 0 });
+      expect((await upload(c.id, csv(`${addr("k1")},A`, `${addr("k2")},B`))).status).toBe(201);
+      const before = await recipientIds(c.id);
+
+      const res = await upload(c.id, csv("not-an-email,Bad"), "r.csv", { query: "?mode=replace" });
+
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatchObject({ code: "VALIDATION_FAILED", details: { reason: "REPLACE_EMPTY" } });
+      expect(await recipientIds(c.id)).toEqual(before);
+      expect(await totalRecipients(c.id)).toBe(2);
+    });
+
+    it("refuses to replace the list of a non-DRAFT or missing campaign", async () => {
+      const c = await f.createCampaign({ recipients: 2, status: "SENDING" });
+      const before = await recipientIds(c.id);
+      const file = csv(`${addr("s")},S`);
+
+      const res = await upload(c.id, file, "r.csv", { query: "?mode=replace" });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.details).toMatchObject({ reason: "CAMPAIGN_NOT_DRAFT" });
+      expect(await recipientIds(c.id)).toEqual(before);
+      expect((await upload(randomUUID(), file, "r.csv", { query: "?mode=replace" })).status).toBe(404);
+    });
+
+    it("rejects an unknown mode or query parameter with 400 and changes nothing", async () => {
+      const c = await f.createCampaign({ recipients: 2 });
+      const before = await recipientIds(c.id);
+
+      for (const query of ["?mode=Replace", "?mode=", "?mode=replace&mode=append", "?replace=true"]) {
+        expect((await upload(c.id, csv(`${addr("q")},Q`), "r.csv", { query })).status, query).toBe(400);
+      }
+      expect(await recipientIds(c.id)).toEqual(before);
+      expect(await uploadCount(c.id)).toBe(0);
+    });
+  });
+
+  describe("removing a recipient", () => {
+    it("deletes that recipient only and lowers the campaign's total", async () => {
+      const c = await f.createCampaign({ recipients: 0 });
+      const [a, b, d] = [addr("d1"), addr("d2"), addr("d3")];
+      // Through the upload, so total_recipients is set as it is in real use.
+      expect((await upload(c.id, csv(`${a},A`, `${b},B`, `${d},D`))).status).toBe(201);
+      const [, second] = await recipientIds(c.id);
+
+      const res = await remove(c.id, second!, "lead");
+
+      expect(res.status).toBe(204);
+      expect(res.body).toEqual({});
+      expect((await recipientEmails(c.id)).map((r) => r.email)).toEqual([a, d]);
+      expect(await totalRecipients(c.id)).toBe(2);
+      // Already gone: a repeat is a 404 and does not lower the total again.
+      expect((await remove(c.id, second!)).status).toBe(404);
+      expect(await totalRecipients(c.id)).toBe(2);
+    });
+
+    it("answers 404 for an unknown recipient, another campaign's recipient, or a missing campaign", async () => {
+      const [c, other] = [await f.createCampaign({ recipients: 1 }), await f.createCampaign({ recipients: 1 })];
+      const [foreign] = await recipientIds(other.id);
+
+      for (const res of [await remove(c.id, randomUUID()), await remove(c.id, foreign!), await remove(randomUUID(), foreign!)]) {
+        expect(res.status).toBe(404);
+        expect(res.body.error.code).toBe("NOT_FOUND");
+      }
+      expect(await recipientIds(c.id)).toHaveLength(1);
+      expect(await recipientIds(other.id)).toEqual([foreign]);
+    });
+
+    it("answers 409 once the campaign is no longer a DRAFT", async () => {
+      const c = await f.createCampaign({ recipients: 1, status: "SENDING" });
+      const [id] = await recipientIds(c.id);
+
+      const res = await remove(c.id, id!);
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toMatchObject({ code: "CONFLICT", details: { reason: "CAMPAIGN_NOT_DRAFT" } });
+      expect(await recipientIds(c.id)).toEqual([id]);
+    });
+
+    it("enforces auth, track scope and well-formed ids", async () => {
+      const other = await f.createCampaign({ recipients: 1, trackId: ids.trackB });
+      const [id] = await recipientIds(other.id);
+
+      expect((await request(app).delete(recipientPath(other.id, id!))).status).toBe(401);
+      expect((await remove(other.id, id!, "lead")).status).toBe(403);
+      expect((await remove("not-a-uuid", id!)).status).toBe(400);
+      expect((await remove(other.id, "not-a-uuid")).status).toBe(400);
+      expect(await recipientIds(other.id)).toEqual([id]);
     });
   });
 

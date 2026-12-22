@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { Router, type RequestHandler } from "express";
 import multer from "multer";
+import { z } from "zod";
 import { campaigns } from "../../../db/schema.js";
 import { asyncHandler } from "../../../lib/async-handler.js";
 import {
@@ -13,7 +14,11 @@ import {
 } from "../../../lib/errors.js";
 import { CAMPAIGN_CONFLICT } from "../../../services/campaigns/crud.js";
 import type { Database } from "../../../services/campaigns/ports.js";
-import { ingestCampaignRecipients } from "../../../services/ingestion/ingest-recipients.js";
+import {
+  IngestionError,
+  ingestCampaignRecipients,
+  removeRecipient,
+} from "../../../services/ingestion/ingest-recipients.js";
 import {
   MAX_UPLOAD_BYTES,
   UnsupportedUploadFormatError,
@@ -25,11 +30,18 @@ import { uuidParam } from "../../middlewares/validate.js";
 import type { V1RouterOptions } from "./types.js";
 
 /**
- * POST /api/v1/campaigns/:id/recipients/upload (PRD v1.1 s5.3).
+ * /api/v1/campaigns/:id/recipients. Both routes are DRAFT-only.
  *
- * multipart/form-data with the spreadsheet in field `file`: .csv or .xlsx, at
- * most 4 MB (PRD v2 s5.4). Parsing, validation, dedup and the upload-time
- * suppression check are the ingestion service's (Mary, Contract 4); this route
+ *   POST   /upload          add a spreadsheet's recipients (PRD v1.1 s5.3)
+ *   DELETE /:recipientId    remove one recipient, 204
+ *
+ * Upload takes ?mode=append (the default) or ?mode=replace, which swaps the
+ * whole list for the file's. A replacement with no valid rows is a 400 and
+ * leaves the existing list as it was.
+ *
+ * The upload is multipart/form-data with the spreadsheet in field `file`:
+ * .csv or .xlsx, at most 4 MB (PRD v2 s5.4). Parsing, validation, dedup and
+ * the upload-time suppression check are the ingestion service's (Mary, Contract 4); this route
  * receives the file, guards the request and returns the service's audit object
  * unchanged, 201.
  *
@@ -128,6 +140,26 @@ async function assertDraft(db: Database, campaignId: string): Promise<void> {
   }
 }
 
+/** Strict, so a mistyped mode is a 400 and never a silent append. */
+const uploadQuery = z.object({ mode: z.enum(["append", "replace"]).default("append") }).strict();
+
+/** The ingestion service's typed errors as client errors; anything else passes through. */
+function toPublicError(err: unknown): unknown {
+  if (!(err instanceof IngestionError)) return err;
+  switch (err.code) {
+    case "NOT_FOUND":
+      return new NotFoundError(err.message);
+    case "NOT_DRAFT":
+      return new ConflictError("Recipients can only be changed while the campaign is a DRAFT.", {
+        reason: CAMPAIGN_CONFLICT.NOT_DRAFT,
+      });
+    case "REPLACE_EMPTY":
+      return new ValidationError("The file has no valid recipients, so the existing list was kept.", {
+        reason: err.code,
+      });
+  }
+}
+
 export function createIngestionRouter({ deps, uploadLimiter }: V1RouterOptions): Router {
   // Mounted at /campaigns/:id/recipients, so :id comes from the parent.
   const router = Router({ mergeParams: true });
@@ -142,6 +174,7 @@ export function createIngestionRouter({ deps, uploadLimiter }: V1RouterOptions):
     asyncHandler(async (req, res) => {
       const campaignId = req.params.id!;
       const log = req.log.child({ campaignId });
+      const { mode } = uploadQuery.parse(req.query);
 
       const file = req.file;
       if (!file) throw new ValidationError('Attach the spreadsheet as multipart field "file"', { field: "file" });
@@ -163,7 +196,7 @@ export function createIngestionRouter({ deps, uploadLimiter }: V1RouterOptions):
       let result: Awaited<ReturnType<typeof ingestCampaignRecipients>>;
       try {
         result = await ingestCampaignRecipients(
-          { campaignId, filename, source: file.buffer, uploadedBy: currentUser(req).id },
+          { campaignId, filename, source: file.buffer, uploadedBy: currentUser(req).id, mode },
           deps.db
         );
       } catch (err) {
@@ -172,12 +205,30 @@ export function createIngestionRouter({ deps, uploadLimiter }: V1RouterOptions):
         if (err instanceof UnsupportedUploadFormatError) {
           throw new UnsupportedMediaTypeError("Upload a .csv or .xlsx file", { accepted: SUPPORTED_EXTENSIONS });
         }
-        throw err;
+        throw toPublicError(err);
       }
 
       // ids and sizes only: the audit's row issues contain addresses.
-      log.info({ event: "upload.ingested", uploadId: result.uploadId, bytes: file.size }, "Recipients uploaded");
+      log.info({ event: "upload.ingested", uploadId: result.uploadId, mode, bytes: file.size }, "Recipients uploaded");
       res.status(201).json(result);
+    })
+  );
+
+  router.delete(
+    "/:recipientId",
+    uuidParam("id"),
+    uuidParam("recipientId"),
+    ...authorize("upload:create", resolveTrack),
+    asyncHandler(async (req, res) => {
+      const campaignId = req.params.id!;
+      const recipientId = req.params.recipientId!;
+      try {
+        await removeRecipient(campaignId, recipientId, deps.db);
+      } catch (err) {
+        throw toPublicError(err);
+      }
+      req.log.info({ event: "recipient.removed", campaignId, recipientId }, "Recipient removed");
+      res.status(204).end();
     })
   );
 
