@@ -133,6 +133,47 @@ test("needs a test before sending, then confirms and sends once", async ({ page,
   await page.getByRole("dialog").getByRole("button", { name: "Send now" }).click();
   await expect(page.getByRole("heading", { name: "Progress" })).toBeVisible();
   expect(server.dispatches).toBe(1);
+  const started = page.getByRole("status").filter({ hasText: "Sending started" });
+  await expect(started).toContainText("1,239 people in 13 batches. It should take about 39s.");
+  await started.getByRole("button", { name: "Dismiss" }).click();
+  await expect(started).toHaveCount(0);
+});
+
+test("keeps the reason when a dispatch stops part-way", async ({ page, api }) => {
+  const server = serveCampaign(api, { ...withRecipients, ...tested });
+  api.on("POST", "/campaigns/c-1/dispatch", () => {
+    server.campaign = { ...server.campaign, status: "SENDING", dispatchedAt: "2026-12-21T09:31:00Z" };
+    return apiError(503, "QUEUE_UNAVAILABLE", "The queue stopped answering after 4 of 13 batches.");
+  });
+  api.on("GET", "/campaigns/c-1/dispatch-preview", () =>
+    ok(preview(server.campaign, server.campaign.status === "SENDING" ? { retryDispatch: true } : {})),
+  );
+  await page.goto("/campaigns/c-1");
+  await page.getByRole("button", { name: "Send to 1,239 people" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Send now" }).click();
+
+  await expect(page.getByText("Some batches haven't started")).toBeVisible();
+  await expect(page.getByText("The last try failed: The queue stopped answering after 4 of 13 batches.")).toBeVisible();
+});
+
+test("spots stalled batches without a reload", async ({ page, api }) => {
+  const server = serveCampaign(api, { ...withRecipients, ...tested, status: "SENDING", dispatchedAt: "2026-12-21T09:00:00Z" });
+  let stalled = false;
+  api.on("GET", "/campaigns/c-1/dispatch-preview", () => ok(preview(server.campaign, { retryDispatch: stalled })));
+  await page.goto("/campaigns/c-1");
+  await expect(page.getByRole("heading", { name: "Progress" })).toBeVisible();
+  await expect(page.getByText("Some batches haven't started")).toHaveCount(0);
+  stalled = true;
+  await expect(page.getByText("Some batches haven't started")).toBeVisible({ timeout: 15000 });
+});
+
+test("explains the missing columns blocker", async ({ page, api }) => {
+  serveCampaign(api, { ...withRecipients, ...tested }, {
+    preview: { blockers: [{ code: "MISSING_REQUIRED_VARIABLES", message: "3 recipients are missing eventName" }] },
+  });
+  await page.goto("/campaigns/c-1");
+  await expect(page.getByText(/missing columns this template needs/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send to 1,239 people" })).toBeDisabled();
 });
 
 test("shows a test send error", async ({ page, api }) => {
