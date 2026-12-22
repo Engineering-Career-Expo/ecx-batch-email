@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:e2e": "tsc -p e2e && playwright test"
   },
   "dependencies": {
     "@dicebear/core": "^9.4.3",
