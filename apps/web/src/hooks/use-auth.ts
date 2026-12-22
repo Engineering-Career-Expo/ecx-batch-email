@@ -14,14 +14,9 @@ export const roleLabels: Record<UserRole, string> = {
 export function useCurrentUser() {
   return useQuery({
     queryKey: meKey,
-    queryFn: () =>
-      api.get<MeResponse>("/auth/me").catch((error: unknown) => {
-        clearSession();
-        throw error;
-      }),
+    queryFn: () => api.get<MeResponse>("/auth/me"),
     enabled: getSession() !== null,
     staleTime: 5 * 60 * 1000,
-    retry: false,
   });
 }
 
