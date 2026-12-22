@@ -80,6 +80,7 @@ export function LoginPage() {
             <form className="mt-8 space-y-5" onSubmit={onSubmit} noValidate>
               {error && (
                 <div
+                  id="login-error"
                   role="alert"
                   className="flex items-start gap-2 rounded-xl border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive"
                 >
@@ -105,6 +106,8 @@ export function LoginPage() {
                       setEmail(e.target.value);
                       setEmailError(null);
                     }}
+                    aria-invalid={emailError !== null}
+                    aria-describedby={error ? "login-error" : undefined}
                     className={fieldClass}
                   />
                 </div>
@@ -123,6 +126,7 @@ export function LoginPage() {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
+                    aria-describedby={error ? "login-error" : undefined}
                     className={`${fieldClass} pr-12`}
                   />
                   <button
