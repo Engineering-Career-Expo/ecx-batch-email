@@ -69,6 +69,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   return body as T;
 }
 
+export function getFieldErrors(error: unknown): Record<string, string[] | undefined> {
+  if (!(error instanceof ApiError) || typeof error.details !== "object" || error.details === null) return {};
+  const { fieldErrors } = error.details as { fieldErrors?: unknown };
+  return typeof fieldErrors === "object" && fieldErrors !== null ? (fieldErrors as Record<string, string[] | undefined>) : {};
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
   post: <T>(path: string, body?: unknown) =>

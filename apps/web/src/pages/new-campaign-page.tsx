@@ -10,8 +10,8 @@ import { useCurrentUser } from "@/hooks/use-auth";
 import { useCreateCampaign } from "@/hooks/use-campaigns";
 import { useTemplatePreview, useTemplates } from "@/hooks/use-templates";
 import { useTracks } from "@/hooks/use-tracks";
-import { ApiError } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { ApiError, getFieldErrors } from "@/lib/api";
+import { cn, isEmail } from "@/lib/utils";
 import type { TemplateSummary } from "@/types/api";
 
 const NO_TRACK = "none";
@@ -48,11 +48,22 @@ export function NewCampaignPage() {
   const nameError = submitted && name.trim() === "" ? "Give the campaign a name." : undefined;
   const trackError = submitted && trackValue === "" ? "Choose who this campaign is for." : undefined;
   const templateError = submitted && !selectedTemplate ? "Pick a template." : undefined;
+  const serverErrors = senderErrors(createCampaign.error);
+  const fromNameError = customSender ? serverErrors.fromName : undefined;
+  const fromEmailError = customSender ? emailError(submitted, fromEmail) ?? serverErrors.fromEmail : undefined;
+  const replyToError = customSender ? emailError(submitted, replyToEmail) ?? serverErrors.replyToEmail : undefined;
+  const hasSenderError = [fromNameError, fromEmailError, replyToError].some((error) => error !== undefined);
+
+  function editSender(set: (value: string) => void, value: string) {
+    set(value);
+    if (createCampaign.isError) createCampaign.reset();
+  }
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
     setSubmitted(true);
-    if (name.trim() === "" || trackValue === "" || !selectedTemplate) return;
+    const sendersValid = !customSender || [fromEmail, replyToEmail].every((value) => !emailError(true, value));
+    if (name.trim() === "" || trackValue === "" || !selectedTemplate || !sendersValid) return;
     createCampaign.mutate(
       {
         name: name.trim(),
@@ -178,15 +189,47 @@ export function NewCampaignPage() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="space-y-2 sm:col-span-2">
                   <Label htmlFor="from-name">From name</Label>
-                  <Input id="from-name" value={fromName} maxLength={100} placeholder="ECX Team" onChange={(event) => setFromName(event.target.value)} className={fieldClass} />
+                  <Input
+                    id="from-name"
+                    value={fromName}
+                    maxLength={100}
+                    placeholder="ECX Team"
+                    onChange={(event) => editSender(setFromName, event.target.value)}
+                    aria-invalid={fromNameError !== undefined}
+                    aria-describedby={fromNameError ? "from-name-error" : undefined}
+                    className={cn(fieldClass, fromNameError && "border-ecx-red")}
+                  />
+                  <FieldError id="from-name-error" message={fromNameError} />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="from-email">From email</Label>
-                  <Input id="from-email" type="email" value={fromEmail} placeholder="team@ecx.com.ng" onChange={(event) => setFromEmail(event.target.value)} className={fieldClass} />
+                  <Input
+                    id="from-email"
+                    type="email"
+                    value={fromEmail}
+                    maxLength={254}
+                    placeholder="team@ecx.com.ng"
+                    onChange={(event) => editSender(setFromEmail, event.target.value)}
+                    aria-invalid={fromEmailError !== undefined}
+                    aria-describedby={fromEmailError ? "from-email-error" : undefined}
+                    className={cn(fieldClass, fromEmailError && "border-ecx-red")}
+                  />
+                  <FieldError id="from-email-error" message={fromEmailError} />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="reply-to">Reply-to email</Label>
-                  <Input id="reply-to" type="email" value={replyToEmail} placeholder="hello@ecx.com.ng" onChange={(event) => setReplyToEmail(event.target.value)} className={fieldClass} />
+                  <Input
+                    id="reply-to"
+                    type="email"
+                    value={replyToEmail}
+                    maxLength={254}
+                    placeholder="hello@ecx.com.ng"
+                    onChange={(event) => editSender(setReplyToEmail, event.target.value)}
+                    aria-invalid={replyToError !== undefined}
+                    aria-describedby={replyToError ? "reply-to-error" : undefined}
+                    className={cn(fieldClass, replyToError && "border-ecx-red")}
+                  />
+                  <FieldError id="reply-to-error" message={replyToError} />
                 </div>
                 <p className="text-xs text-slate-500 sm:col-span-2">Blank fields use the default.</p>
               </div>
@@ -206,7 +249,9 @@ export function NewCampaignPage() {
         </aside>
 
         <div className="space-y-4 lg:col-start-1">
-          {createCampaign.isError && <ErrorNote message={errorMessage(createCampaign.error)} />}
+          {createCampaign.isError && (
+            <ErrorNote message={hasSenderError ? "Check the sender details above." : errorMessage(createCampaign.error)} />
+          )}
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
             <Button asChild variant="outline" className="h-11 rounded-xl bg-white px-5">
               <Link to="/campaigns">Cancel</Link>
@@ -389,6 +434,22 @@ function ErrorNote({ message }: { message: string }) {
       <p>{message}</p>
     </div>
   );
+}
+
+function emailError(submitted: boolean, value: string): string | undefined {
+  return submitted && value.trim() !== "" && !isEmail(value.trim()) ? "Enter a valid email address." : undefined;
+}
+
+function senderErrors(error: unknown): { fromName?: string; fromEmail?: string; replyToEmail?: string } {
+  if (!(error instanceof ApiError)) return {};
+  const { reason } = (error.details ?? {}) as { reason?: string };
+  if (reason === "SENDER_DOMAIN_NOT_ALLOWED") return { fromEmail: error.message };
+  const fields = getFieldErrors(error);
+  return {
+    fromName: fields.fromName && "Use letters, numbers and normal punctuation only.",
+    fromEmail: fields.fromEmail && "Enter a valid email address.",
+    replyToEmail: fields.replyToEmail && "Enter a valid email address.",
+  };
 }
 
 function errorMessage(error: unknown): string {
