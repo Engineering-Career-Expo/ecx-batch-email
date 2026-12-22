@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, Navigate, useNavigate } from "react-router";
 import { AlertCircle, ArrowLeft, Check, Eye, FileText, Loader2, Sparkles } from "lucide-react";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui/button";
@@ -63,6 +63,8 @@ export function NewCampaignPage() {
       { onSuccess: ({ campaign }) => navigate(`/campaigns/${campaign.id}`) },
     );
   }
+
+  if (isLead && user.trackIds.length === 0) return <Navigate to="/campaigns" replace />;
 
   return (
     <div className="space-y-6">
