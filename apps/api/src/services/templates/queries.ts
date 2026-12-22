@@ -69,7 +69,7 @@ const variablesSchemaShape = z
   })
   .passthrough();
 
-function readVariablesSchema(value: unknown) {
+export function readVariablesSchema(value: unknown) {
   const parsed = variablesSchemaShape.safeParse(value);
   const data = parsed.success ? parsed.data : {};
   return {
