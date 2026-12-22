@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Ban, CheckCircle2, CircleAlert, Loader2, Pause, Play, XCircle } from "lucide-react";
 import { ErrorNote } from "@/components/error-note";
 import { StatusBadge, chunkStatuses } from "@/components/status-badge";
@@ -149,6 +149,14 @@ function Controls({ campaign }: { campaign: Campaign }) {
   const pause = usePauseCampaign(campaign.id);
   const resume = useResumeCampaign(campaign.id);
   const [cancelling, setCancelling] = useState(false);
+  const { reset: resetPause } = pause;
+  const { reset: resetResume } = resume;
+
+  useEffect(() => {
+    resetPause();
+    resetResume();
+  }, [campaign.status, resetPause, resetResume]);
+
   const canPause = campaign.status === "SENDING";
   const canResume = campaign.status === "PAUSED" || campaign.status === "PAUSED_ERROR";
   if (!canPause && !canResume) return null;
