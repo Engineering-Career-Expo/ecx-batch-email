@@ -172,6 +172,16 @@ describe.skipIf(!available)("GET /api/v1/campaigns/:id/dispatch-preview", () => 
     expect(res.body).toMatchObject({ pendingRecipients: 0, chunkCount: 0, estimatedSeconds: 0 });
   });
 
+  it("checks the campaign's own from address, not the default, as dispatch does", async () => {
+    const { app, deps } = f.harness();
+    const campaign = await f.createCampaign({ sender: { fromEmail: "desk@mail.ecx.com.ng" } });
+    await f.markTested(campaign.id);
+    expect(codes((await preview(app, campaign.id)).body)).toEqual(["SENDER_DOMAIN_NOT_ALLOWED"]);
+
+    deps.settings = { ...deps.settings, allowedSenderDomains: ["mail.ecx.com.ng"] };
+    expect(codes((await preview(app, campaign.id)).body)).toEqual([]);
+  });
+
   it("reports NO_SENDABLE_RECIPIENTS when every pending recipient is suppressed", async () => {
     const { app } = f.harness();
     const campaign = await f.createCampaign({ recipients: 3 });

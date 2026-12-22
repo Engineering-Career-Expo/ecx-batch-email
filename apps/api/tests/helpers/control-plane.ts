@@ -41,6 +41,8 @@ export interface CampaignFixture {
   status?: string;
   trackId?: string | null;
   versionId?: string;
+  /** The campaign's own sender columns; unset ones stay NULL (use the default). */
+  sender?: { fromName?: string; fromEmail?: string; replyToEmail?: string };
 }
 
 export interface HarnessLimiters {
@@ -146,8 +148,9 @@ export function createControlPlaneFixtures(label: string) {
     const emailPrefix = `r-${id.slice(0, 8)}-`;
     const trackId = opts.trackId === undefined ? ids.trackA : opts.trackId;
     await sql`
-      insert into campaigns (id, name, template_version_id, status, track_id)
-      values (${id}, ${`${label} campaign ${run}`}, ${opts.versionId ?? ids.v1}, ${opts.status ?? "DRAFT"}, ${trackId})
+      insert into campaigns (id, name, template_version_id, status, track_id, from_name, from_email, reply_to_email)
+      values (${id}, ${`${label} campaign ${run}`}, ${opts.versionId ?? ids.v1}, ${opts.status ?? "DRAFT"}, ${trackId},
+              ${opts.sender?.fromName ?? null}, ${opts.sender?.fromEmail ?? null}, ${opts.sender?.replyToEmail ?? null})
     `;
     createdCampaigns.push(id);
 

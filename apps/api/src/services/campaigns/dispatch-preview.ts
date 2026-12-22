@@ -1,6 +1,7 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { campaignRecipients, campaigns, suppressionList } from "../../db/schema.js";
 import { NotFoundError } from "../../lib/errors.js";
+import type { CampaignSenderFields } from "../email/sender.js";
 import { CHUNK_SIZE } from "../ingestion/chunk-planner.js";
 import { findMissingRequiredVariables } from "../templates/required-variables.js";
 import {
@@ -71,7 +72,7 @@ async function recipientCounts(q: Queryable, campaignId: string): Promise<{ pend
  */
 async function blockersFor(
   campaignId: string,
-  campaign: { status: CampaignStatus } & Parameters<typeof testSendBlocker>[0],
+  campaign: { status: CampaignStatus } & CampaignSenderFields & Parameters<typeof testSendBlocker>[0],
   counts: { pending: number; suppressed: number },
   deps: ControlDeps
 ): Promise<{ blockers: DispatchBlocker[]; retryDispatch: boolean }> {
@@ -83,7 +84,7 @@ async function blockersFor(
     return { retryDispatch: false, blockers: [dispatchBlockers.invalidStatus(campaign.status)] };
   }
 
-  const blockers = [...releaseGateBlockers(deps.settings)];
+  const blockers = [...releaseGateBlockers(deps.settings, campaign)];
   const testSend = testSendBlocker(campaign);
   if (testSend) blockers.push(testSend);
   if (counts.pending === 0) {

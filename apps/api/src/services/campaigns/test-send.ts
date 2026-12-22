@@ -5,7 +5,7 @@ import { env } from "../../config/env.js";
 import { campaignRecipients, campaigns, templateVersions, tracks } from "../../db/schema.js";
 import { ConflictError, NotFoundError, PublicError } from "../../lib/errors.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
-import { formatSender } from "../email/sender.js";
+import { formatSender, resolveSender } from "../email/sender.js";
 import { renderChunk } from "../templates/index.js";
 import type { BrandContext, TemplateVersion } from "../templates/types.js";
 import { createUnsubscribeUrlBuilder } from "../templates/unsubscribe.js";
@@ -167,11 +167,15 @@ export async function sendTestEmail(
       templateVersionId: campaigns.templateVersionId,
       subject: templateVersions.subject,
       compiledHtml: templateVersions.compiledHtml,
+      fromName: campaigns.fromName,
+      fromEmail: campaigns.fromEmail,
+      replyToEmail: campaigns.replyToEmail,
       // Left join: campaigns.track_id is nullable, and an untracked campaign
       // renders with the same ECX defaults the real send would use.
       trackName: tracks.name,
       brandPrimaryColor: tracks.brandPrimaryColor,
       logoUrl: tracks.logoUrl,
+      trackReplyTo: tracks.defaultReplyTo,
     })
     .from(campaigns)
     .innerJoin(templateVersions, eq(templateVersions.id, campaigns.templateVersionId))
@@ -210,7 +214,12 @@ export async function sendTestEmail(
   // the two cannot drift: one endpoint, one token shape, one encoding.
   const unsubscribe = createUnsubscribeUrlBuilder(campaignId, env.APP_BASE_URL)({ id: user.id, email: user.email });
 
-  const from = formatSender(deps.settings.senderName, deps.settings.senderEmail);
+  // Resolved as send-chunk does, so the tester sees the From and Reply-To
+  // recipients will get.
+  const { from, replyTo } = resolveSender(campaign, campaign.trackReplyTo, {
+    name: deps.settings.senderName,
+    email: deps.settings.senderEmail,
+  });
 
   let rendered;
   try {
@@ -250,6 +259,7 @@ export async function sendTestEmail(
   try {
     ({ messageId } = await deps.testSender.send({
       from,
+      ...(replyTo ? { replyTo } : {}),
       to: user.email,
       subject: `${TEST_SUBJECT_PREFIX}${rendered.subject}`,
       html: rendered.html,

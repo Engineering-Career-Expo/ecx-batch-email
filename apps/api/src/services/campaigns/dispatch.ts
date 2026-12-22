@@ -4,6 +4,7 @@ import { QSTASH_CONFIG } from "../../config/constants.js";
 import { campaigns } from "../../db/schema.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import type { AuthenticatedUser } from "../../types/auth.js";
+import { resolveSender, type CampaignSenderFields } from "../email/sender.js";
 import { CHUNK_SIZE, planCampaignChunks } from "../ingestion/chunk-planner.js";
 import { findMissingRequiredVariables, type MissingVariable } from "../templates/required-variables.js";
 import { isSenderDomainAllowed } from "./control-config.js";
@@ -128,8 +129,11 @@ export interface DispatchResult {
   watchdogArmed: boolean;
 }
 
-/** The DNS release gate, then the sender domain. Empty when both pass. */
-export function releaseGateBlockers(settings: ControlSettings): DispatchBlocker[] {
+/**
+ * The DNS release gate, then the domain of the address this campaign will
+ * really send from: its own from_email, or the default. Empty when both pass.
+ */
+export function releaseGateBlockers(settings: ControlSettings, campaign: CampaignSenderFields): DispatchBlocker[] {
   const found: DispatchBlocker[] = [];
   if (settings.enforceReleaseGate && !settings.dnsReleaseGatePassed) {
     found.push(
@@ -139,14 +143,16 @@ export function releaseGateBlockers(settings: ControlSettings): DispatchBlocker[
       )
     );
   }
-  if (!isSenderDomainAllowed(settings.senderEmail, settings.allowedSenderDomains)) {
+  // The track's reply-to is irrelevant here: only the From address is gated.
+  const { fromEmail } = resolveSender(campaign, null, { name: settings.senderName, email: settings.senderEmail });
+  if (!isSenderDomainAllowed(fromEmail, settings.allowedSenderDomains)) {
     found.push(blocker(DISPATCH_CONFLICT.SENDER_DOMAIN_NOT_ALLOWED, "The sender address is not on an allowed sender domain."));
   }
   return found;
 }
 
-function assertReleaseGate(settings: ControlSettings): void {
-  const [first] = releaseGateBlockers(settings);
+function assertReleaseGate(settings: ControlSettings, campaign: CampaignSenderFields): void {
+  const [first] = releaseGateBlockers(settings, campaign);
   if (first) throw refuse(first);
 }
 
@@ -156,6 +162,9 @@ export const TEST_GATE_COLUMNS = {
   templateVersionId: campaigns.templateVersionId,
   testTemplateVersionId: campaigns.testTemplateVersionId,
   testSentAt: campaigns.testSentAt,
+  fromName: campaigns.fromName,
+  fromEmail: campaigns.fromEmail,
+  replyToEmail: campaigns.replyToEmail,
 };
 
 /**
@@ -317,7 +326,7 @@ export async function dispatchCampaign(
     throw refuse(dispatchBlockers.invalidStatus(campaign.status));
   }
 
-  assertReleaseGate(deps.settings);
+  assertReleaseGate(deps.settings, campaign);
   assertTestSent(campaign);
   await planAndLaunch(campaignId, deps, log, user);
   return publishAndReport(campaignId, deps, log);

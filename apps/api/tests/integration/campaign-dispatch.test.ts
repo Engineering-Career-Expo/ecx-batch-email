@@ -130,6 +130,22 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     expect(res.body.error.details.reason).toBe("SENDER_DOMAIN_NOT_ALLOWED");
   });
 
+  it("gates the campaign's own from address, not the default", async () => {
+    // The default (noreply@ecx.com.ng) is allowed; this campaign's address is not.
+    const allowsDefault = f.harness();
+    const refused = await f.createCampaign({ sender: { fromEmail: "desk@mail.ecx.com.ng" } });
+    await f.markTested(refused.id);
+    const res = await dispatch(allowsDefault.app, refused.id);
+    expect(res.status).toBe(409);
+    expect(res.body.error.details.reason).toBe("SENDER_DOMAIN_NOT_ALLOWED");
+    expect(await f.campaignStatus(refused.id)).toBe("DRAFT");
+
+    // The reverse: the default is not allowed, but nothing is sent from it.
+    const allowsCampaign = f.harness();
+    allowsCampaign.deps.settings = { ...allowsCampaign.deps.settings, allowedSenderDomains: ["mail.ecx.com.ng"] };
+    expect((await dispatch(allowsCampaign.app, refused.id)).status).toBe(202);
+  });
+
   it("refuses a campaign with no pending recipients", async () => {
     const { app, deps } = f.harness();
     const campaign = await f.createCampaign({ recipients: 0 });
