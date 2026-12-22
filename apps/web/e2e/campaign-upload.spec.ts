@@ -1,5 +1,6 @@
 import type { Campaign, UploadReport } from "../src/types/api";
-import { campaignDetail } from "./support/data";
+import { readFile } from "node:fs/promises";
+import { campaignDetail, templates } from "./support/data";
 import {
   apiError,
   expect,
@@ -35,6 +36,7 @@ const files = {
 function serveCampaign(api: MockApi, start: Partial<Campaign> = {}) {
   const server = {
     campaign: campaignDetail(start),
+    report,
     uploadFails: false,
     deleted: false,
     upload: undefined as { type: string; body: string } | undefined,
@@ -52,10 +54,22 @@ function serveCampaign(api: MockApi, start: Partial<Campaign> = {}) {
     server.upload = { type: headers["content-type"], body: raw.postDataBuffer()?.toString("latin1") ?? "" };
     if (server.uploadFails)
       return apiError(409, "CONFLICT", "Recipients can only be uploaded to a DRAFT campaign; this one is SENDING.");
-    server.campaign = { ...server.campaign, totalRecipients: server.campaign.totalRecipients + report.rowsValid };
-    return ok(report, 201);
+    server.campaign = { ...server.campaign, totalRecipients: server.campaign.totalRecipients + server.report.rowsValid };
+    return ok(server.report, 201);
   });
   api.on("GET", "/campaigns", () => ok({ items: [], nextCursor: null }));
+  api.on("GET", "/templates", () => ok({ items: templates }));
+  api.on("POST", "/templates/tp-reminder/preview", () =>
+    ok({
+      templateId: "tp-reminder",
+      versionId: "v-r",
+      subject: "Reminder",
+      html: "",
+      text: "",
+      sampleData: { eventName: 'Career fair, "Lagos"' },
+      missingVariables: [],
+    }),
+  );
   api.on("GET", "/campaigns/c-404", () => apiError(404, "NOT_FOUND", "Campaign not found"));
   return server;
 }
@@ -86,6 +100,47 @@ test("checks the file, uploads it and shows the report", async ({ page, api }) =
   await expect(page.getByText("Only the first 4 skipped rows are listed.")).toBeVisible();
   await expect(page.getByText("1,240 on the list")).toBeVisible();
   await expect(page.getByRole("button", { name: "Add these recipients" })).toHaveCount(1);
+});
+
+test("lists the template's columns and adds them to the sample file", async ({ page, api }) => {
+  serveCampaign(api);
+  await page.goto("/campaigns/c-1");
+  await expect(page.getByText(/This template also uses eventName\. Add that column too/)).toBeVisible();
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download a sample file" }).click();
+  const file = await readFile((await (await download).path())!, "utf8");
+  expect(file).toBe(
+    'email,full_name,eventName\nada@example.com,Ada Okafor,"Career fair, ""Lagos"""\ntunde@example.com,Tunde Bello,"Career fair, ""Lagos"""\n',
+  );
+});
+
+test("warns when an upload adds no one", async ({ page, api }) => {
+  const server = serveCampaign(api);
+  server.report = { ...report, rowsValid: 0, rowsInvalid: 1250 };
+  await page.goto("/campaigns/c-1");
+  await page.locator("input[type=file]").setInputFiles(files.list);
+  await page.getByRole("button", { name: "Upload recipients" }).click();
+  await expect(page.getByText("0 of 1,250 rows added")).toBeVisible();
+  await expect(page.getByText("No one was added. Fix the rows below and upload the file again.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Upload result" })).toHaveClass(/border-amber-200/);
+});
+
+test("keeps the drop zone highlighted while dragging over its icon", async ({ page, api }) => {
+  serveCampaign(api);
+  await page.goto("/campaigns/c-1");
+  const zone = page.locator("label", { hasText: "Choose a file" });
+  await zone.dispatchEvent("dragover");
+  await expect(zone).toHaveClass(/border-primary /);
+
+  await zone.evaluate((label) => {
+    const icon = label.querySelector("svg")!;
+    label.dispatchEvent(new DragEvent("dragleave", { bubbles: true, relatedTarget: icon }));
+  });
+  await expect(zone).toHaveClass(/border-primary /);
+
+  await zone.evaluate((label) => label.dispatchEvent(new DragEvent("dragleave", { bubbles: true, relatedTarget: document.body })));
+  await expect(zone).not.toHaveClass(/border-primary /);
 });
 
 test("renames and deletes a draft", async ({ page, api }) => {
