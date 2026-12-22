@@ -1,13 +1,14 @@
 import { Loader2, RotateCw, TriangleAlert } from "lucide-react";
 import { ErrorNote } from "@/components/error-note";
 import { Button } from "@/components/ui/button";
-import { useDispatchCampaign, useDispatchPreview } from "@/hooks/use-campaigns";
+import { useDispatchCampaign, useDispatchPreview, useLastDispatch } from "@/hooks/use-campaigns";
 import { getErrorMessage } from "@/lib/api";
 import type { Campaign } from "@/types/api";
 
 export function RetryDispatchNotice({ campaign }: { campaign: Campaign }) {
   const preview = useDispatchPreview(campaign.id, campaign.status === "SENDING");
   const dispatch = useDispatchCampaign(campaign.id);
+  const last = useLastDispatch(campaign.id);
 
   if (campaign.status !== "SENDING" || !preview.data?.retryDispatch) return null;
 
@@ -28,7 +29,7 @@ export function RetryDispatchNotice({ campaign }: { campaign: Campaign }) {
           Retry dispatch
         </Button>
       </div>
-      {dispatch.isError && <ErrorNote message={getErrorMessage(dispatch.error)} />}
+      {last?.status === "error" && <ErrorNote message={`The last try failed: ${getErrorMessage(last.error)}`} />}
     </section>
   );
 }
