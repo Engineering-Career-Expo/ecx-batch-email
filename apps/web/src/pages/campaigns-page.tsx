@@ -1,11 +1,12 @@
 import { Link, useSearchParams } from "react-router";
-import { AlertTriangle, CalendarDays, Loader2, Mails, Plus, RotateCw, SearchX, Send, SlidersHorizontal, Users } from "lucide-react";
+import { AlertTriangle, CalendarDays, Loader2, Mails, Plus, RotateCw, SearchX, Send, SlidersHorizontal, UserRoundX, Users } from "lucide-react";
 import { EmptyState } from "@/components/empty-state";
 import { PageHeader } from "@/components/page-header";
 import { CampaignStatusBadge, campaignStatuses } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { UserAvatar } from "@/components/user-avatar";
+import { useCurrentUser } from "@/hooks/use-auth";
 import { useCampaigns } from "@/hooks/use-campaigns";
 import { useTracks } from "@/hooks/use-tracks";
 import { ApiError } from "@/lib/api";
@@ -35,13 +36,18 @@ export function CampaignsPage() {
   const rawStatus = searchParams.get("status");
   const status = isCampaignStatus(rawStatus) ? rawStatus : undefined;
   const trackParam = searchParams.get("track");
+  const user = useCurrentUser().data?.user;
+  const noTracks = user?.role === "TRACK_LEAD" && user.trackIds.length === 0;
 
   const tracks = useTracks();
   const showTrackFilter = (tracks.data?.length ?? 0) > 1;
   const trackId = showTrackFilter
     ? tracks.data?.find((track) => track.id === trackParam)?.id
     : undefined;
-  const campaigns = useCampaigns({ status, trackId }, trackParam === null || !tracks.isPending);
+  const campaigns = useCampaigns(
+    { status, trackId },
+    !noTracks && (trackParam === null || !tracks.isPending),
+  );
   const trackById = new Map((tracks.data ?? []).map((track) => [track.id, track]));
   const items = campaigns.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = status !== undefined || trackId !== undefined;
@@ -56,6 +62,18 @@ export function CampaignsPage() {
       { replace: true },
     );
   }
+
+  if (noTracks)
+    return (
+      <div className="space-y-6">
+        <PageHeader title="Campaigns" description="Create, send and keep track of your ECX emails." />
+        <EmptyState
+          icon={UserRoundX}
+          title="You're not on a track yet"
+          description="Ask an admin to add you to a track. Then you can create and send campaigns for it."
+        />
+      </div>
+    );
 
   return (
     <div className="space-y-6">
