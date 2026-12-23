@@ -42,3 +42,11 @@ export function clearSession(): void {
     return;
   }
 }
+
+export function onSessionEnded(listener: () => void): () => void {
+  function handleStorage(event: StorageEvent) {
+    if ((event.key === TOKEN_KEY || event.key === null) && !getSession()) listener();
+  }
+  window.addEventListener("storage", handleStorage);
+  return () => window.removeEventListener("storage", handleStorage);
+}
