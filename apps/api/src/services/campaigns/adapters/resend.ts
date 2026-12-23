@@ -35,6 +35,7 @@ export interface ResendEmailsApi {
   send(
     payload: {
       from: string;
+      replyTo?: string;
       to: string;
       subject: string;
       html: string;
@@ -90,6 +91,7 @@ export function resendTestEmailSender(
           emails.send(
             {
               from: email.from,
+              ...(email.replyTo ? { replyTo: email.replyTo } : {}),
               to: email.to,
               subject: email.subject,
               html: email.html,

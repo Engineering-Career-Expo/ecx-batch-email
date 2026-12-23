@@ -432,6 +432,17 @@ To enable parallel development without blocking, team members must adhere to the
     "rowIssuesTruncated": false
   }
   ```
+* **Changing a Draft's Recipients:**
+  Both routes need `upload:create` (track-scoped) and a `DRAFT` campaign.
+  - **Upload:** `POST /api/v1/campaigns/:id/recipients/upload?mode=append|replace` returns `201` with the audit object above. `append` is the default. `replace` swaps the whole list for the file's. Any other mode or query parameter is a `400`.
+  - **Remove one:** `DELETE /api/v1/campaigns/:id/recipients/:recipientId` returns `204` with no body.
+  - **Errors:** check `error.details.reason` where there is one.
+
+    | Status | `reason` | Meaning |
+    | :--- | :--- | :--- |
+    | `404` | none | The campaign or recipient does not exist, or the recipient belongs to another campaign. |
+    | `409` | `CAMPAIGN_NOT_DRAFT` | The campaign is no longer a `DRAFT`. |
+    | `400` | `REPLACE_EMPTY` | The replacement file has no valid recipients. The existing list is kept, and the response has no row report. |
 * **Campaign Telemetry Polling Schema:**
   `GET /api/v1/campaigns/:id` returns the campaign with live counters, computed in Postgres from recipient and chunk statuses on every read. The response is sent with `Cache-Control: no-store`, and the monitor polls it while a campaign is sending. Timestamps are ISO 8601 strings.
   ```json

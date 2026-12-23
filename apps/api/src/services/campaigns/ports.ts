@@ -103,6 +103,8 @@ export class TemplateRenderError extends Error {
 
 export interface OutgoingTestEmail {
   from: string;
+  /** Omitted when neither the campaign nor its track sets one. */
+  replyTo?: string;
   to: string;
   subject: string;
   html: string;
