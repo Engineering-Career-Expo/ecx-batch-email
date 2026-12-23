@@ -168,7 +168,7 @@ One broadcast campaign. This row is the state gate every `send-chunk` handler re
 | `total_recipients` | `integer` | `NOT NULL DEFAULT 0` | Denominator for progress bars and UI dispatch metrics. |
 | `sent_count` | `integer` | `NOT NULL DEFAULT 0` | Atomically incremented in the chunk commit transaction (`sent_count = sent_count + n`). |
 | `failed_count` | `integer` | `NOT NULL DEFAULT 0` | Feeds the "Needs attention" card. |
-| `last_error` | `text` | `NULL` | Reason a campaign entered `PAUSED_ERROR` (e.g., `"Resend 403: domain not verified"`), shown on the monitor. |
+| `last_error` | `text` | `NULL` | Reason a campaign entered `PAUSED_ERROR` (e.g., `"Resend 403: domain not verified"`), shown on the monitor. Cleared on Resume. |
 | `test_sent_at` | `timestamptz` | `NULL` | Pre-flight requirement: a successful test send must exist before dispatch. |
 | `test_sent_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | Accountability for test-send execution. |
 | `test_template_version_id`| `uuid` | `FK template_versions.id ON DELETE SET NULL`, `NULL` | Version tested; must equal `template_version_id` to prevent dispatch of untested edits. |
