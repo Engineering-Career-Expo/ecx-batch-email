@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import type { CampaignStatus } from "@/types/api";
+import type { CampaignStatus, ChunkStatus, RecipientStatus } from "@/types/api";
 
 export type StatusTone = "slate" | "blue" | "amber" | "orange" | "red" | "green";
 
@@ -54,3 +54,31 @@ export function CampaignStatusBadge({ status, className }: { status: CampaignSta
   const { label, tone } = campaignStatuses[status];
   return <StatusBadge label={label} tone={tone} pulse={status === "SENDING"} className={className} />;
 }
+
+export const recipientStatuses: Record<RecipientStatus, { label: string; tone: StatusTone }> = {
+  PENDING: { label: "Waiting", tone: "slate" },
+  SENT: { label: "Sent", tone: "blue" },
+  DELIVERED: { label: "Delivered", tone: "green" },
+  BOUNCED: { label: "Bounced", tone: "red" },
+  COMPLAINED: { label: "Complained", tone: "orange" },
+  SUPPRESSED: { label: "Suppressed", tone: "amber" },
+  FAILED: { label: "Failed", tone: "red" },
+  CANCELLED: { label: "Cancelled", tone: "slate" },
+};
+
+export function RecipientStatusBadge({ status, className }: { status: RecipientStatus; className?: string }) {
+  const { label, tone } = recipientStatuses[status];
+  return <StatusBadge label={label} tone={tone} className={className} />;
+}
+
+export const chunkStatuses: Record<ChunkStatus, { label: string; tone: StatusTone }> = {
+  PLANNED: { label: "Planned", tone: "slate" },
+  QUEUED: { label: "Queued", tone: "blue" },
+  SENDING: { label: "Sending", tone: "blue" },
+  RETRY: { label: "Retrying", tone: "amber" },
+  HELD: { label: "Held", tone: "amber" },
+  SENT: { label: "Sent", tone: "green" },
+  FAILED: { label: "Failed", tone: "red" },
+  CANCELLED: { label: "Cancelled", tone: "slate" },
+  NEEDS_REVIEW: { label: "Needs review", tone: "orange" },
+};

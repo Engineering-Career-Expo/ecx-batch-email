@@ -1,6 +1,7 @@
 import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type MutationState } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type {
+  CancelResult,
   CampaignResponse,
   CampaignStatus,
   CampaignSummary,
@@ -8,6 +9,11 @@ import type {
   DispatchPreview,
   DispatchResult,
   Paginated,
+  PauseResult,
+  RecipientItem,
+  RecipientStatus,
+  ResumeResult,
+  RetryFailedResult,
   TestSendResult,
   UploadReport,
 } from "@/types/api";
@@ -23,7 +29,14 @@ export const campaignKeys = {
   detail: (id: string) => ["campaigns", "detail", id] as const,
   dispatchPreview: (id: string) => ["campaigns", "detail", id, "dispatch-preview"] as const,
   dispatch: (id: string) => ["campaigns", "dispatch", id] as const,
+  recipients: (id: string, status?: RecipientStatus) => ["campaigns", "detail", id, "recipients", status ?? "all"] as const,
 };
+
+const LIVE_STATUSES: CampaignStatus[] = ["SENDING", "PAUSED", "PAUSED_ERROR"];
+
+export function isLive(status: CampaignStatus) {
+  return LIVE_STATUSES.includes(status);
+}
 
 const PAGE_SIZE = 24;
 
@@ -55,6 +68,7 @@ export function useCampaign(id: string) {
   return useQuery({
     queryKey: campaignKeys.detail(id),
     queryFn: () => api.get<CampaignResponse>(`/campaigns/${id}`).then((data) => data.campaign),
+    refetchInterval: (query) => (query.state.data && isLive(query.state.data.status) ? 3000 : false),
   });
 }
 
@@ -131,4 +145,45 @@ export function useLastDispatch(id: string) {
     select: (mutation) => mutation.state as MutationState<DispatchResult, Error>,
   });
   return states.at(-1);
+}
+
+const RECIPIENT_PAGE_SIZE = 50;
+
+export function useRecipients(id: string, status: RecipientStatus | undefined, live: boolean) {
+  return useInfiniteQuery({
+    queryKey: campaignKeys.recipients(id, status),
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: String(RECIPIENT_PAGE_SIZE) });
+      if (status) params.set("status", status);
+      if (pageParam) params.set("cursor", pageParam);
+      return api.get<Paginated<RecipientItem>>(`/campaigns/${id}/recipients?${params}`);
+    },
+    initialPageParam: null as string | null,
+    getNextPageParam: (lastPage) => lastPage.nextCursor,
+    refetchInterval: live ? 10000 : false,
+  });
+}
+
+function useCampaignAction<T>(id: string, action: "pause" | "resume" | "cancel" | "retry-failed") {
+  const invalidate = useInvalidateCampaign(id);
+  return useMutation({
+    mutationFn: () => api.post<T>(`/campaigns/${id}/${action}`),
+    onSettled: invalidate,
+  });
+}
+
+export function usePauseCampaign(id: string) {
+  return useCampaignAction<PauseResult>(id, "pause");
+}
+
+export function useResumeCampaign(id: string) {
+  return useCampaignAction<ResumeResult>(id, "resume");
+}
+
+export function useCancelCampaign(id: string) {
+  return useCampaignAction<CancelResult>(id, "cancel");
+}
+
+export function useRetryFailed(id: string) {
+  return useCampaignAction<RetryFailedResult>(id, "retry-failed");
 }
