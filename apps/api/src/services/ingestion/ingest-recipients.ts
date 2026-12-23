@@ -1,13 +1,46 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db as defaultDb } from '../../db/index.js';
-import { campaignRecipients, campaigns, uploads } from '../../db/schema.js';
+import {
+  campaignRecipients,
+  campaigns,
+  suppressionList,
+  uploads,
+} from '../../db/schema.js';
 import {
   MAX_UPLOAD_BYTES,
   parseRecipientUploadStream,
-  type InvalidRecipientRow,
 } from './streaming-parser.js';
 
 const INSERT_BATCH_SIZE = 1000;
+const SUPPRESSION_QUERY_BATCH_SIZE = 1000;
+const MAX_ROW_ISSUES = 100;
+
+export type IngestionMode = 'append' | 'replace';
+
+export type IngestionErrorCode = 'NOT_FOUND' | 'NOT_DRAFT' | 'REPLACE_EMPTY';
+
+export class IngestionError extends Error {
+  readonly code: IngestionErrorCode;
+
+  constructor(code: IngestionErrorCode, message: string) {
+    super(message);
+    this.name = 'IngestionError';
+    this.code = code;
+  }
+}
+
+export type RowIssueType =
+  | 'INVALID_EMAIL'
+  | 'DUPLICATE'
+  | 'SUPPRESSED'
+  | 'SYSTEM_ERROR';
+
+export interface RowIssue {
+  row: number;
+  type: RowIssueType;
+  rawValue: string;
+  detail: string;
+}
 
 export interface IngestCampaignRecipientsInput {
   campaignId: string;
@@ -15,64 +48,188 @@ export interface IngestCampaignRecipientsInput {
   source: NodeJS.ReadableStream | Buffer;
   uploadedBy?: string | null;
   maxBytes?: number;
+  mode?: IngestionMode;
 }
 
 export interface IngestCampaignRecipientsResult {
   uploadId: string;
-  status: 'COMPLETED' | 'FAILED';
-  totalRows: number;
-  validRows: number;
-  invalidRows: number;
-  insertedCount: number;
-  rowIssues: InvalidRecipientRow[];
+  rowsTotal: number;
+  rowsValid: number;
+  rowsInvalid: number;
+  rowsDuplicate: number;
+  rowsSuppressed: number;
+  rowIssues: RowIssue[];
+  rowIssuesTruncated: boolean;
+}
+
+export interface RemoveRecipientResult {
+  deletedId: string;
+}
+
+function finalizeIssues(allIssues: RowIssue[]): {
+  rowIssues: RowIssue[];
+  rowIssuesTruncated: boolean;
+} {
+  if (allIssues.length <= MAX_ROW_ISSUES) {
+    return {
+      rowIssues: allIssues,
+      rowIssuesTruncated: false,
+    };
+  }
+  return {
+    rowIssues: allIssues.slice(0, MAX_ROW_ISSUES),
+    rowIssuesTruncated: true,
+  };
 }
 
 export async function ingestCampaignRecipients(
   input: IngestCampaignRecipientsInput,
   database = defaultDb,
 ): Promise<IngestCampaignRecipientsResult> {
+  const mode: IngestionMode = input.mode ?? 'append';
+
   const parsed = await parseRecipientUploadStream(
     input.filename,
     input.source,
     input.maxBytes ?? MAX_UPLOAD_BYTES,
   );
 
-  return database.transaction(async (tx) => {
-    const [campaign] = await tx
-      .select({
-        id: campaigns.id,
-        status: campaigns.status,
-      })
-      .from(campaigns)
-      .where(eq(campaigns.id, input.campaignId))
-      .for('update');
+  const [campaignCheck] = await database
+    .select({
+      id: campaigns.id,
+      status: campaigns.status,
+    })
+    .from(campaigns)
+    .where(eq(campaigns.id, input.campaignId));
 
-    if (!campaign) {
-      throw new Error(`Campaign not found: ${input.campaignId}`);
-    }
+  if (!campaignCheck) {
+    throw new IngestionError('NOT_FOUND', `Campaign not found: ${input.campaignId}`);
+  }
 
-    if (campaign.status !== 'DRAFT') {
-      throw new Error(
-        `Cannot ingest recipients for campaign ${input.campaignId} in status ${campaign.status}; expected DRAFT`,
+  if (campaignCheck.status !== 'DRAFT') {
+    throw new IngestionError(
+      'NOT_DRAFT',
+      `Cannot ingest recipients for campaign ${input.campaignId} in status ${campaignCheck.status}; expected DRAFT`,
+    );
+  }
+
+  const [uploadRow] = await database
+    .insert(uploads)
+    .values({
+      campaignId: input.campaignId,
+      filename: input.filename,
+      totalRows: 0,
+      validRows: 0,
+      invalidRows: 0,
+      status: 'PROCESSING',
+      uploadedBy: input.uploadedBy ?? null,
+    })
+    .returning();
+
+  const uploadId = uploadRow!.id;
+
+  try {
+    return await database.transaction(async (tx) => {
+      const [campaign] = await tx
+        .select({
+          id: campaigns.id,
+          status: campaigns.status,
+        })
+        .from(campaigns)
+        .where(eq(campaigns.id, input.campaignId))
+        .for('update');
+
+      if (!campaign) {
+        throw new IngestionError('NOT_FOUND', `Campaign not found: ${input.campaignId}`);
+      }
+
+      if (campaign.status !== 'DRAFT') {
+        throw new IngestionError(
+          'NOT_DRAFT',
+          `Cannot ingest recipients for campaign ${input.campaignId} in status ${campaign.status}; expected DRAFT`,
+        );
+      }
+
+      if (mode === 'replace') {
+        await tx
+          .delete(campaignRecipients)
+          .where(eq(campaignRecipients.campaignId, input.campaignId));
+
+        await tx
+          .update(campaigns)
+          .set({ totalRecipients: 0 })
+          .where(
+            and(
+              eq(campaigns.id, input.campaignId),
+              eq(campaigns.status, 'DRAFT'),
+            ),
+          );
+      }
+
+      // 1. Sort parser rejects into invalid vs duplicate-in-file
+      const issues: RowIssue[] = [];
+      let rowsInvalid = 0;
+      let rowsDuplicate = 0;
+      let rowsSuppressed = 0;
+
+      for (const bad of parsed.invalidRows) {
+        if (bad.reason === 'DUPLICATE_EMAIL') {
+          rowsDuplicate += 1;
+          issues.push({
+            row: bad.rowNumber,
+            type: 'DUPLICATE',
+            rawValue: bad.rawEmail,
+            detail: 'Duplicate email in uploaded file',
+          });
+        } else {
+          rowsInvalid += 1;
+          issues.push({
+            row: bad.rowNumber,
+            type: 'INVALID_EMAIL',
+            rawValue: bad.rawEmail,
+            detail: bad.reason,
+          });
+        }
+      }
+
+      // 2. Check active suppression list (removed_at IS NULL)
+      const candidateEmails = Array.from(
+        new Set(parsed.validRows.map((r) => r.email.toLowerCase())),
       );
-    }
+      const suppressedEmails = new Set<string>();
 
-    const [uploadRow] = await tx
-      .insert(uploads)
-      .values({
-        campaignId: input.campaignId,
-        filename: input.filename,
-        totalRows: 0,
-        validRows: 0,
-        invalidRows: 0,
-        status: 'PROCESSING',
-        uploadedBy: input.uploadedBy ?? null,
-      })
-      .returning();
+      for (let i = 0; i < candidateEmails.length; i += SUPPRESSION_QUERY_BATCH_SIZE) {
+        const batch = candidateEmails.slice(i, i + SUPPRESSION_QUERY_BATCH_SIZE);
+        const rows = await tx
+          .select({ email: suppressionList.email })
+          .from(suppressionList)
+          .where(
+            and(
+              inArray(suppressionList.email, batch),
+              isNull(suppressionList.removedAt),
+            ),
+          );
 
-    const uploadId = uploadRow!.id;
+        for (const r of rows) {
+          suppressedEmails.add(r.email.toLowerCase());
+        }
+      }
 
-    try {
+      const sendableRows = parsed.validRows.filter((row) => {
+        if (suppressedEmails.has(row.email.toLowerCase())) {
+          rowsSuppressed += 1;
+          issues.push({
+            row: row.rowNumber,
+            type: 'SUPPRESSED',
+            rawValue: row.rawEmail,
+            detail: 'Email is on the active suppression list',
+          });
+          return false;
+        }
+        return true;
+      });
+
+      // 3. Insert non-suppressed rows, catching any already in this campaign
       const [{ maxPosition }] = await tx
         .select({
           maxPosition: sql<number>`coalesce(max(${campaignRecipients.position}), 0)`,
@@ -82,7 +239,7 @@ export async function ingestCampaignRecipients(
 
       const basePosition = Number(maxPosition);
 
-      const candidateValues = parsed.validRows.map((row, idx) => ({
+      const candidateValues = sendableRows.map((row, idx) => ({
         rowNumber: row.rowNumber,
         rawEmail: row.rawEmail,
         position: basePosition + idx + 1,
@@ -113,29 +270,34 @@ export async function ingestCampaignRecipients(
         }
       }
 
-      const conflictIssues: InvalidRecipientRow[] = candidateValues
-        .filter((item) => !insertedEmails.has(item.email.toLowerCase()))
-        .map((item) => ({
-          rowNumber: item.rowNumber,
-          rawEmail: item.rawEmail,
-          reason: 'ALREADY_IN_CAMPAIGN',
-        }));
+      for (const item of candidateValues) {
+        if (!insertedEmails.has(item.email.toLowerCase())) {
+          rowsDuplicate += 1;
+          issues.push({
+            row: item.rowNumber,
+            type: 'DUPLICATE',
+            rawValue: item.rawEmail,
+            detail: 'Email already exists in this campaign',
+          });
+        }
+      }
 
-      const rowIssues: InvalidRecipientRow[] = [
-        ...parsed.invalidRows,
-        ...conflictIssues,
-      ];
+      const rowsValid = insertedEmails.size;
+      const rowsTotal = parsed.totalRowsRead;
+      if (mode === 'replace' && rowsValid === 0) {
+        throw new IngestionError(
+          'REPLACE_EMPTY',
+          `Replace upload for campaign ${input.campaignId} produced 0 valid recipients; existing recipients preserved`,
+        );
+      }
 
-      const insertedCount = insertedEmails.size;
-      const totalRows = parsed.totalRowsRead;
-      const validCount = parsed.validRows.length;
-      const invalidCount = rowIssues.length;
+      const { rowIssues, rowIssuesTruncated } = finalizeIssues(issues);
 
-      if (insertedCount > 0) {
+      if (rowsValid > 0) {
         await tx
           .update(campaigns)
           .set({
-            totalRecipients: sql`coalesce(${campaigns.totalRecipients}, 0) + ${insertedCount}`,
+            totalRecipients: sql`coalesce(${campaigns.totalRecipients}, 0) + ${rowsValid}`,
           })
           .where(
             and(
@@ -148,9 +310,9 @@ export async function ingestCampaignRecipients(
       await tx
         .update(uploads)
         .set({
-          totalRows,
-          validRows: validCount,
-          invalidRows: invalidCount,
+          totalRows: rowsTotal,
+          validRows: rowsValid,
+          invalidRows: rowsInvalid + rowsDuplicate + rowsSuppressed,
           rowIssues,
           status: 'COMPLETED',
         })
@@ -158,23 +320,86 @@ export async function ingestCampaignRecipients(
 
       return {
         uploadId,
-        status: 'COMPLETED',
-        totalRows,
-        validRows: validCount,
-        invalidRows: invalidCount,
-        insertedCount,
+        rowsTotal,
+        rowsValid,
+        rowsInvalid,
+        rowsDuplicate,
+        rowsSuppressed,
         rowIssues,
+        rowIssuesTruncated,
       };
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      await tx
-        .update(uploads)
-        .set({
-          status: 'FAILED',
-          rowIssues: [{ rowNumber: 0, rawEmail: '', reason: errorMessage }],
-        })
-        .where(eq(uploads.id, uploadId));
-      throw err;
+    });
+  } catch (err) {
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    await database
+      .update(uploads)
+      .set({
+        status: 'FAILED',
+        rowIssues: [
+          {
+            row: 0,
+            type: 'SYSTEM_ERROR',
+            rawValue: '',
+            detail: errorMessage,
+          },
+        ],
+      })
+      .where(eq(uploads.id, uploadId))
+      .catch(() => undefined);
+    throw err;
+  }
+}
+
+export async function removeRecipient(
+  campaignId: string,
+  recipientId: string,
+  database = defaultDb,
+): Promise<RemoveRecipientResult> {
+  return database.transaction(async (tx) => {
+    const [campaign] = await tx
+      .select({
+        id: campaigns.id,
+        status: campaigns.status,
+      })
+      .from(campaigns)
+      .where(eq(campaigns.id, campaignId))
+      .for('update');
+
+    if (!campaign) {
+      throw new IngestionError('NOT_FOUND', `Campaign not found: ${campaignId}`);
     }
+
+    if (campaign.status !== 'DRAFT') {
+      throw new IngestionError(
+        'NOT_DRAFT',
+        `Cannot remove recipient from campaign ${campaignId} in status ${campaign.status}; expected DRAFT`,
+      );
+    }
+
+    const [deleted] = await tx
+      .delete(campaignRecipients)
+      .where(
+        and(
+          eq(campaignRecipients.id, recipientId),
+          eq(campaignRecipients.campaignId, campaignId),
+        ),
+      )
+      .returning({ id: campaignRecipients.id });
+
+    if (!deleted) {
+      throw new IngestionError(
+        'NOT_FOUND',
+        `Recipient ${recipientId} not found in campaign ${campaignId}`,
+      );
+    }
+
+    await tx
+      .update(campaigns)
+      .set({
+        totalRecipients: sql`GREATEST(coalesce(${campaigns.totalRecipients}, 0) - 1, 0)`,
+      })
+      .where(eq(campaigns.id, campaignId));
+
+    return { deletedId: deleted.id };
   });
 }

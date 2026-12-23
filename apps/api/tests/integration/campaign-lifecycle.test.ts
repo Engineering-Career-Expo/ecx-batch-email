@@ -60,6 +60,9 @@ const chunkById = async (campaignId: string) => new Map((await f.chunksOf(campai
 const campaignEpoch = async (id: string) =>
   (await sql<{ epoch: number }[]>`select epoch from campaigns where id = ${id}`)[0]!.epoch;
 
+const lastError = async (id: string) =>
+  (await sql<{ last_error: string | null }[]>`select last_error from campaigns where id = ${id}`)[0]!.last_error;
+
 const recipientStatus = async (recipientIds: string[]) =>
   new Set((await sql<{ status: string }[]>`select status from campaign_recipients where id in ${sql(recipientIds)}`).map((r) => r.status));
 
@@ -225,6 +228,28 @@ describe.skipIf(!available)("campaign lifecycle: pause, resume, cancel, retry-fa
       const res = await call(h.app, c.id, "resume");
       expect(res.status).toBe(202);
       expect(res.body).toMatchObject({ status: "SENDING", republishedChunks: 1, publishedChunks: 1 });
+    });
+
+    it("clears last_error, so a later manual pause does not show the old reason", async () => {
+      const h = f.harness();
+      const c = await dispatched(h, 50);
+      await setChunk(c.chunks[0]!, "HELD");
+      await sql`update campaigns set status = 'PAUSED_ERROR', last_error = 'Resend 403: domain not verified' where id = ${c.id}`;
+
+      expect((await call(h.app, c.id, "resume")).status).toBe(202);
+      expect(await lastError(c.id)).toBeNull();
+
+      expect((await call(h.app, c.id, "pause")).body).toMatchObject({ status: "PAUSED" });
+      expect(await lastError(c.id)).toBeNull();
+    });
+
+    it("keeps last_error when a PAUSED_ERROR campaign is cancelled", async () => {
+      const h = f.harness();
+      const c = await f.createCampaign({ status: "PAUSED_ERROR" });
+      await sql`update campaigns set last_error = 'Resend 403: domain not verified' where id = ${c.id}`;
+
+      expect((await call(h.app, c.id, "cancel")).body).toMatchObject({ status: "CANCELLED" });
+      expect(await lastError(c.id)).toBe("Resend 403: domain not verified");
     });
 
     it("is a no-op on a SENDING campaign with nothing left to publish", async () => {

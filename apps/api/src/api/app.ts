@@ -3,7 +3,7 @@ import cors from "cors";
 import { env } from "../config/env.js";
 import { API_V1_PREFIX, INTERNAL_JOBS_PREFIX, ROUTES } from "../config/constants.js";
 import { requestContext } from "./middlewares/request-context.js";
-import { internalJobsRouter } from "./routes/internal/index.js";
+import { createInternalJobsRouter, type InternalJobsRouterOptions } from "./routes/internal/index.js";
 import { createV1Router, type V1RouterOptions } from "./routes/v1/index.js";
 import { createWebhooksRouter, type WebhooksRouterOptions } from "./routes/v1/webhooks.js";
 import {
@@ -26,10 +26,12 @@ const WEBHOOKS_PREFIX = `${API_V1_PREFIX}/webhooks`;
  * code inspects req.path to work out how a failure should be reported.
  *
  * `v1` overrides the control plane's dependencies (queue, email, auth,
- * limiter), and `webhooks` the receiver's database, so integration tests can
- * inject fakes or failures; production passes neither.
+ * limiter), `webhooks` the receiver's database, and `internal` the job
+ * handlers' (email sender, clock), so integration tests can inject fakes or
+ * failures; production passes none of them.
  */
 export interface AppOptions {
+  internal?: Partial<InternalJobsRouterOptions>;
   v1?: Partial<V1RouterOptions>;
   webhooks?: Partial<WebhooksRouterOptions>;
 }
@@ -61,7 +63,7 @@ export function createApp(options: AppOptions = {}): Express {
   // later express.json short-circuit instead of re-reading the stream.
   // ---------------------------------------------------------------------
   app.use(INTERNAL_JOBS_PREFIX, express.raw({ type: "*/*", limit: "1mb" }), captureRawBody);
-  app.use(INTERNAL_JOBS_PREFIX, internalJobsRouter);
+  app.use(INTERNAL_JOBS_PREFIX, createInternalJobsRouter(options.internal));
   app.use(INTERNAL_JOBS_PREFIX, internalJobErrorHandler);
 
   // ---------------------------------------------------------------------

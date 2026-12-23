@@ -432,8 +432,95 @@ To enable parallel development without blocking, team members must adhere to the
     "rowIssuesTruncated": false
   }
   ```
+* **Changing a Draft's Recipients:**
+  Both routes need `upload:create` (track-scoped) and a `DRAFT` campaign.
+  - **Upload:** `POST /api/v1/campaigns/:id/recipients/upload?mode=append|replace` returns `201` with the audit object above. `append` is the default. `replace` swaps the whole list for the file's. Any other mode or query parameter is a `400`.
+  - **Remove one:** `DELETE /api/v1/campaigns/:id/recipients/:recipientId` returns `204` with no body.
+  - **Errors:** check `error.details.reason` where there is one.
+
+    | Status | `reason` | Meaning |
+    | :--- | :--- | :--- |
+    | `404` | none | The campaign or recipient does not exist, or the recipient belongs to another campaign. |
+    | `409` | `CAMPAIGN_NOT_DRAFT` | The campaign is no longer a `DRAFT`. |
+    | `400` | `REPLACE_EMPTY` | The replacement file has no valid recipients. The existing list is kept, and the response has no row report. |
 * **Campaign Telemetry Polling Schema:**
-  `GET /api/v1/campaigns/:id` returns live counters aggregated in Postgres (`sent_count`, `delivered_count`, `bounced_count`, `complained_count`, `suppressed_count`, `failed_count`, `total_chunks`, `status`).
+  `GET /api/v1/campaigns/:id` returns the campaign with live counters, computed in Postgres from recipient and chunk statuses on every read. The response is sent with `Cache-Control: no-store`, and the monitor polls it while a campaign is sending. Timestamps are ISO 8601 strings.
+  ```json
+  {
+    "campaign": {
+      "id": "uuid",
+      "name": "Interview invitations, Batch A",
+      "status": "SENDING",
+      "trackId": "uuid",
+      "templateVersionId": "uuid",
+      "totalRecipients": 1240,
+      "createdBy": { "id": "uuid", "fullName": "Ada Admin" },
+      "createdAt": "2026-12-09T10:00:00.000Z",
+      "updatedAt": "2026-12-09T10:05:00.000Z",
+      "dispatchedAt": "2026-12-09T10:05:00.000Z",
+      "epoch": 1,
+      "fromName": "ECX Interviews",
+      "fromEmail": "interviews@ecx.com.ng",
+      "replyToEmail": null,
+      "lastError": null,
+      "testSentAt": "2026-12-09T10:02:00.000Z",
+      "testTemplateVersionId": "uuid",
+      "counters": {
+        "totalRecipients": 1240,
+        "pending": 340,
+        "sent": 889,
+        "delivered": 480,
+        "bounced": 8,
+        "complained": 1,
+        "suppressed": 2,
+        "failed": 9,
+        "cancelled": 0
+      },
+      "chunks": {
+        "total": 13,
+        "byStatus": {
+          "PLANNED": 0, "QUEUED": 3, "SENDING": 1, "RETRY": 0, "HELD": 0,
+          "SENT": 9, "FAILED": 0, "CANCELLED": 0, "NEEDS_REVIEW": 0
+        }
+      }
+    }
+  }
+  ```
+  - **`fromName`, `fromEmail` and `replyToEmail`** are the campaign's own values as stored. `null` means the default applies: `DEFAULT_SENDER_NAME`, `DEFAULT_SENDER_EMAIL`, and the track's default reply-to if it has one. They are set on create and cannot be changed with `PATCH`.
+  - **`lastError`** is why the campaign entered `PAUSED_ERROR`. Resume clears it; cancel keeps it.
+  - **`counters.sent`** counts every recipient the provider accepted: `SENT + DELIVERED + BOUNCED + COMPLAINED`. It never falls as delivery webhooks arrive, so the progress bar never moves backwards. `delivered`, `bounced` and `complained` are subsets of it.
+  - **Every other counter** counts the recipients in exactly one status. `pending + SENT-only + delivered + bounced + complained + suppressed + failed + cancelled = counters.totalRecipients`.
+  - **`campaign.totalRecipients`** is the stored total set at upload time. **`counters.totalRecipients`** is the live row count. The two match unless rows are added or removed after upload.
+  - **`chunks.byStatus`** always lists all nine chunk statuses, with zero for any status that has no chunks.
+  - **Needs attention view:** `GET /api/v1/campaigns/:id/recipients?status=FAILED` (or `BOUNCED`, `SUPPRESSED`, …) returns `{ "items": [...], "nextCursor": "..." | null }` in file order. Pass `nextCursor` back as `?cursor=` to get the next page.
+* **Dispatch Preview (confirmation dialog):**
+  `GET /api/v1/campaigns/:id/dispatch-preview` says what `POST /dispatch` would do right now, without doing it. Same permission as dispatch (`campaign:dispatch`, track-scoped), sent with `Cache-Control: no-store`. It reads only, so a dispatch can still be refused if something changes in between.
+  ```json
+  {
+    "campaignId": "uuid",
+    "status": "DRAFT",
+    "retryDispatch": false,
+    "pendingRecipients": 1250,
+    "suppressedCount": 4,
+    "sendableRecipients": 1246,
+    "chunkSize": 100,
+    "chunkCount": 13,
+    "estimatedSeconds": 40,
+    "testSentAt": "2026-12-15T10:00:00.000Z",
+    "blockers": [
+      {
+        "code": "TEST_SEND_REQUIRED",
+        "message": "Send a test email of the current template version before dispatching.",
+        "details": { "templateVersionId": "uuid" }
+      }
+    ]
+  }
+  ```
+  - **`blockers`** is empty when dispatch would go ahead, and otherwise lists every reason it would be refused, in the order dispatch checks them. `code`, `message` and `details` are exactly what `POST /dispatch` returns in a 409 (`error.message`, and `error.details.reason` = `code`), so one handler covers both: `INVALID_STATUS`, `ALREADY_DISPATCHED`, `RELEASE_GATE`, `SENDER_DOMAIN_NOT_ALLOWED`, `TEST_SEND_REQUIRED`, `NO_RECIPIENTS`, `NO_SENDABLE_RECIPIENTS`.
+  - **`suppressedCount`** counts pending recipients on the active suppression list; dispatch drops them when it plans chunks. **`chunkCount`** and **`estimatedSeconds`** cover the remaining `sendableRecipients`.
+  - **`retryDispatch`** is `true` for a `SENDING` campaign whose publish failed part-way. `POST /dispatch` then republishes the leftover chunks ("Retry dispatch") instead of refusing, so `blockers` is empty.
+* **Track Picker:**
+  `GET /api/v1/tracks` lists the active tracks the user can put a campaign on, sorted by name: `{ "items": [{ "id": "uuid", "name": "Software Engineering", "slug": "software-engineering", "brandPrimaryColor": "#1A73E8" }] }`. ADMIN and CHAIRPERSON get every active track; a TRACK_LEAD gets only their assigned tracks (an empty list if they have none). It takes no query parameters. ADMIN and CHAIRPERSON may also leave `trackId` out of `POST /campaigns` to create an untracked campaign, so their picker should offer a "No track" option.
 
 ---
 

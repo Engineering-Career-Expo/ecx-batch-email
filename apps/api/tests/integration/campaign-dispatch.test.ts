@@ -130,6 +130,22 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     expect(res.body.error.details.reason).toBe("SENDER_DOMAIN_NOT_ALLOWED");
   });
 
+  it("gates the campaign's own from address, not the default", async () => {
+    // The default (noreply@ecx.com.ng) is allowed; this campaign's address is not.
+    const allowsDefault = f.harness();
+    const refused = await f.createCampaign({ sender: { fromEmail: "desk@mail.ecx.com.ng" } });
+    await f.markTested(refused.id);
+    const res = await dispatch(allowsDefault.app, refused.id);
+    expect(res.status).toBe(409);
+    expect(res.body.error.details.reason).toBe("SENDER_DOMAIN_NOT_ALLOWED");
+    expect(await f.campaignStatus(refused.id)).toBe("DRAFT");
+
+    // The reverse: the default is not allowed, but nothing is sent from it.
+    const allowsCampaign = f.harness();
+    allowsCampaign.deps.settings = { ...allowsCampaign.deps.settings, allowedSenderDomains: ["mail.ecx.com.ng"] };
+    expect((await dispatch(allowsCampaign.app, refused.id)).status).toBe(202);
+  });
+
   it("refuses a campaign with no pending recipients", async () => {
     const { app, deps } = f.harness();
     const campaign = await f.createCampaign({ recipients: 0 });
@@ -155,6 +171,99 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/dispatch", () => {
     expect(await f.recipientStatuses(campaign.id)).toEqual({ PENDING: 3 });
     expect(await f.auditOf(campaign.id)).toMatchObject({ dispatched_by: null, dispatched_at: null });
     expect(publisher.publishCampaignChunks).not.toHaveBeenCalled();
+  });
+
+  // --- required template variables -------------------------------------------
+
+  it("refuses while pending recipients lack a required variable, and changes nothing", async () => {
+    const { app, publisher, watchdog } = f.harness();
+    const version = await f.createVersion(["meet_url"]);
+    const campaign = await f.createCampaign({ recipients: 3, versionId: version });
+    await f.setMergeData(campaign.id, { meet_url: "https://meet.example/abc" }, [1]);
+    await f.markTested(campaign.id, version);
+
+    const res = await dispatch(app, campaign.id);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.message).toBe("2 recipients have no value for meet_url.");
+    expect(res.body.error.details).toEqual({
+      reason: "MISSING_REQUIRED_VARIABLES",
+      variables: [{ name: "meet_url", missing: 2 }],
+    });
+    expect(await f.campaignStatus(campaign.id)).toBe("DRAFT");
+    expect(await f.chunksOf(campaign.id)).toHaveLength(0);
+    expect(await f.recipientStatuses(campaign.id)).toEqual({ PENDING: 3 });
+    expect(await f.auditOf(campaign.id)).toMatchObject({ dispatched_by: null, dispatched_at: null });
+    expect(publisher.publishCampaignChunks).not.toHaveBeenCalled();
+    expect(watchdog.arm).not.toHaveBeenCalled();
+  });
+
+  it("dispatches once every pending recipient has every required value", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion(["interview_at", "meet_url"]);
+    const campaign = await f.createCampaign({ recipients: 3, versionId: version });
+    await f.setMergeData(campaign.id, { interview_at: "Mon 1 Dec, 10:00", meet_url: "https://meet.example/abc" });
+    await f.markTested(campaign.id, version);
+
+    expect((await dispatch(app, campaign.id)).status).toBe(202);
+  });
+
+  it("dispatches a template with no required variables as before", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion([]);
+    const campaign = await f.createCampaign({ recipients: 3, versionId: version });
+    await f.markTested(campaign.id, version);
+
+    const res = await dispatch(app, campaign.id);
+    expect(res.status).toBe(202);
+    expect(res.body).toMatchObject({ status: "SENDING", recipientCount: 3 });
+  });
+
+  it("never blocks on a required variable the renderer supplies itself", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion(["first_name", "full_name", "email", "unsubscribe_url"]);
+    const campaign = await f.createCampaign({ recipients: 2, versionId: version });
+    // The fixture puts first_name in merge_data; take it out so only the
+    // system variable could satisfy it.
+    await f.sql`update campaign_recipients set merge_data = merge_data - 'first_name' where campaign_id = ${campaign.id}`;
+    await f.markTested(campaign.id, version);
+
+    expect((await dispatch(app, campaign.id)).status).toBe(202);
+  });
+
+  it("catches a template swapped for a stricter one after the upload", async () => {
+    const { app, publisher } = f.harness();
+    const lenient = await f.createVersion([]);
+    const strict = await f.createVersion(["accept_url"]);
+    const campaign = await f.createCampaign({ recipients: 3, versionId: lenient });
+    // The sheet was fine for the template it was uploaded against. Then the
+    // template is swapped, and even a fresh test send of the new one passes.
+    await f.sql`update campaigns set template_version_id = ${strict} where id = ${campaign.id}`;
+    await f.markTested(campaign.id, strict);
+
+    const res = await dispatch(app, campaign.id);
+
+    expect(res.status).toBe(409);
+    expect(res.body.error.details).toEqual({
+      reason: "MISSING_REQUIRED_VARIABLES",
+      variables: [{ name: "accept_url", missing: 3 }],
+    });
+    expect(await f.campaignStatus(campaign.id)).toBe("DRAFT");
+    expect(await f.chunksOf(campaign.id)).toHaveLength(0);
+    expect(publisher.publishCampaignChunks).not.toHaveBeenCalled();
+  });
+
+  it("ignores recipients that are no longer PENDING", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion(["meet_url"]);
+    const campaign = await f.createCampaign({ recipients: 3, versionId: version });
+    await f.setMergeData(campaign.id, { meet_url: "https://meet.example/abc" }, [1, 2]);
+    await f.sql`update campaign_recipients set status = 'CANCELLED' where campaign_id = ${campaign.id} and position = 3`;
+    await f.markTested(campaign.id, version);
+
+    const res = await dispatch(app, campaign.id);
+    expect(res.status).toBe(202);
+    expect(res.body.recipientCount).toBe(2);
   });
 
   it("refuses a campaign that is not DRAFT", async () => {

@@ -41,11 +41,14 @@ export interface CampaignFixture {
   status?: string;
   trackId?: string | null;
   versionId?: string;
+  /** The campaign's own sender columns; unset ones stay NULL (use the default). */
+  sender?: { fromName?: string; fromEmail?: string; replyToEmail?: string };
 }
 
 export interface HarnessLimiters {
   dispatchLimiter?: RequestHandler;
   testSendLimiter?: RequestHandler;
+  uploadLimiter?: RequestHandler;
 }
 
 export type ChunkRow = {
@@ -77,10 +80,16 @@ export function createControlPlaneFixtures(label: string) {
       id: randomUUID(), email: `lead-${run}@ecx.test`, fullName: "Lee Lead",
       role: "TRACK_LEAD", trackIds: [ids.trackA], tokenVersion: 0, isActive: true,
     },
+    chair: {
+      id: randomUUID(), email: `chair-${run}@ecx.test`, fullName: "Cho Chair",
+      role: "CHAIRPERSON", trackIds: [], tokenVersion: 0, isActive: true,
+    },
   } satisfies Record<string, AuthPrincipal>;
   type Who = keyof typeof principals;
 
   const tokens = {} as Record<Who, string>;
+  // v1 and v2 take 1 and 2; createVersion numbers from here.
+  let nextVersionNumber = 3;
   const createdCampaigns: string[] = [];
   const suppressedEmails: string[] = [];
 
@@ -90,6 +99,7 @@ export function createControlPlaneFixtures(label: string) {
   async function setup(templates: { v1?: { subject: string; html: string }; v2?: { subject: string; html: string } } = {}) {
     tokens.admin = await signAccessToken({ sub: principals.admin.id, tv: 0 });
     tokens.lead = await signAccessToken({ sub: principals.lead.id, tv: 0 });
+    tokens.chair = await signAccessToken({ sub: principals.chair.id, tv: 0 });
 
     // Real rows: test_sent_by, dispatched_by, paused_by and cancelled_by
     // reference users(id). Auth itself is still resolved by loadUser.
@@ -138,8 +148,9 @@ export function createControlPlaneFixtures(label: string) {
     const emailPrefix = `r-${id.slice(0, 8)}-`;
     const trackId = opts.trackId === undefined ? ids.trackA : opts.trackId;
     await sql`
-      insert into campaigns (id, name, template_version_id, status, track_id)
-      values (${id}, ${`${label} campaign ${run}`}, ${opts.versionId ?? ids.v1}, ${opts.status ?? "DRAFT"}, ${trackId})
+      insert into campaigns (id, name, template_version_id, status, track_id, from_name, from_email, reply_to_email)
+      values (${id}, ${`${label} campaign ${run}`}, ${opts.versionId ?? ids.v1}, ${opts.status ?? "DRAFT"}, ${trackId},
+              ${opts.sender?.fromName ?? null}, ${opts.sender?.fromEmail ?? null}, ${opts.sender?.replyToEmail ?? null})
     `;
     createdCampaigns.push(id);
 
@@ -153,6 +164,30 @@ export function createControlPlaneFixtures(label: string) {
       `;
     }
     return { id, email: (position: number) => `${emailPrefix}${position}@ecx.test` };
+  }
+
+  /**
+   * Another version of the fixture template whose variables_schema declares
+   * `requiredVariables`. Removed in teardown with the template's other versions.
+   */
+  async function createVersion(requiredVariables: string[]) {
+    const id = randomUUID();
+    const schema = { variables: requiredVariables, requiredVariables };
+    await sql`
+      insert into template_versions (id, template_id, version_number, subject, mjml_content, compiled_html, variables_schema)
+      values (${id}, ${ids.template}, ${nextVersionNumber++}, 'Hi {{full_name}}', '<mjml></mjml>',
+              '<p>Hi {{full_name}}</p>', ${sql.json(schema)})
+    `;
+    return id;
+  }
+
+  /** Merges `data` into the merge_data of the recipients at `positions` (all of them when omitted). */
+  async function setMergeData(campaignId: string, data: Record<string, unknown>, positions?: number[]) {
+    await sql`
+      update campaign_recipients set merge_data = merge_data || ${sql.json(data as Record<string, string>)}
+      where campaign_id = ${campaignId}
+        ${positions ? sql`and position in ${sql(positions)}` : sql``}
+    `;
   }
 
   async function suppress(...emails: string[]) {
@@ -202,6 +237,7 @@ export function createControlPlaneFixtures(label: string) {
         requireAuth: createRequireAuth(loadUser),
         dispatchLimiter: limiters.dispatchLimiter ?? passThrough,
         testSendLimiter: limiters.testSendLimiter ?? passThrough,
+        uploadLimiter: limiters.uploadLimiter ?? passThrough,
       },
     });
     return { app, deps, publisher: deps.publisher, watchdog: deps.watchdog, calls };
@@ -232,12 +268,15 @@ export function createControlPlaneFixtures(label: string) {
 
   return {
     sql,
+    run,
     ids,
     principals,
     bearer,
     setup,
     teardown,
     createCampaign,
+    createVersion,
+    setMergeData,
     suppress,
     campaignStatus,
     chunksOf,

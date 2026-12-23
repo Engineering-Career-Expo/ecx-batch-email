@@ -77,6 +77,7 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     const email = sent[0]!;
     expect(email.to).toBe(principals.admin.email);
     expect(email.from).toBe('"ECX 7.0 Team" <noreply@ecx.com.ng>');
+    expect(email).not.toHaveProperty("replyTo");
     // "Recipient 1" splits into first "Recipient", last "1"; merge_data's
     // first_name ("First1") is overridden, as it is for real recipients.
     expect(email.subject).toBe("[TEST] Hi Recipient & Recipient 1");
@@ -106,6 +107,29 @@ describe.skipIf(!available)("POST /api/v1/campaigns/:id/test-send", () => {
     expect(recorded).toMatchObject({ test_sent_by: principals.admin.id, test_template_version_id: ids.v1 });
     expect(recorded!.test_sent_at).toBeInstanceOf(Date);
     expect(res.body.sentAt).toBe(recorded!.test_sent_at!.toISOString());
+  });
+
+  it("sends from the campaign's own sender, with its reply-to", async () => {
+    const { sender, sent } = recordingSender();
+    const { app } = f.harness({ testSender: sender });
+    const campaign = await f.createCampaign({
+      sender: { fromName: "ECX Interviews", fromEmail: "interviews@ecx.com.ng", replyToEmail: "desk@ecx.com.ng" },
+    });
+
+    expect((await testSend(app, campaign.id)).status).toBe(200);
+    expect(sent[0]).toMatchObject({ from: '"ECX Interviews" <interviews@ecx.com.ng>', replyTo: "desk@ecx.com.ng" });
+  });
+
+  it("falls back to the track's reply-to, unless the campaign sets its own", async () => {
+    const { sender, sent } = recordingSender();
+    const { app } = f.harness({ testSender: sender });
+    await f.sql`update tracks set default_reply_to = 'track@ecx.com.ng' where id = ${ids.trackB}`;
+    const inherits = await f.createCampaign({ trackId: ids.trackB });
+    const overrides = await f.createCampaign({ trackId: ids.trackB, sender: { replyToEmail: "own@ecx.com.ng" } });
+
+    expect((await testSend(app, inherits.id)).status).toBe(200);
+    expect((await testSend(app, overrides.id)).status).toBe(200);
+    expect(sent.map((email) => email.replyTo)).toEqual(["track@ecx.com.ng", "own@ecx.com.ng"]);
   });
 
   it("overwrites an earlier test with the latest tester and version", async () => {

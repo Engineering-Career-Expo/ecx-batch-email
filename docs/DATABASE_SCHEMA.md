@@ -25,9 +25,9 @@ This is the consolidated 10-table design. Eight tables from an earlier 18-table 
 | :--- | :--- | :--- |
 | **`users`** | Dashboard users, roles, and track scope | [Added] PRD requires bearer auth + roles |
 | **`tracks`** | Expo tracks and their branding | [Added] PRD: multi-track spreadsheets, track-branded templates |
-| **`templates`** | Email template catalog (identity + current version pointer) | PRD s4 (extended) |
-| **`template_versions`** | Immutable compiled template versions | [Added] Required for frozen-render guarantee (s3.3 steps 6–7) |
-| **`campaigns`** | Campaign configuration, lifecycle status, counters, test-send and actor tracking | PRD s4 (extended) |
+| **`templates`** | Email template catalog (identity, slug, description, and content) | PRD s4 (extended) |
+| **`template_versions`** | Immutable compiled template versions and merge variable schemas | [Added] Required for frozen-render guarantee (s3.3 steps 6–7) |
+| **`campaigns`** | Campaign configuration, sender overrides, lifecycle status, counters, test-send and actor tracking | PRD s4 (extended) |
 | **`uploads`** | Spreadsheet upload records and ingestion summaries (incl. row issues) | [Added] PRD s6.2.5 ingestion audit response |
 | **`campaign_recipients`**| Individual recipients and their sending statuses | PRD s4 |
 | **`dispatch_chunks`** | Chunk membership, sending state, leases, idempotency, attempt history | PRD s4 (extended) |
@@ -45,7 +45,7 @@ This is the consolidated 10-table design. Eight tables from an earlier 18-table 
 | Enum | Allowed Values | Architectural Rationale |
 | :--- | :--- | :--- |
 | **`user_role`** | `ADMIN`, `CHAIRPERSON`, `TRACK_LEAD` | Authorization: only `ADMIN` may remove suppression rows and use admin controls; `CHAIRPERSON` sends across tracks; `TRACK_LEAD` only sends for assigned tracks. |
-| **`campaign_status`** | `DRAFT`, `SENDING`, `PAUSED`, `PAUSED_ERROR`, `COMPLETED`, `COMPLETED_WITH_ERRORS`, `CANCELLED` | The state gate every handler checks (PRD s3.3 step 3). `PAUSED_ERROR` represents system-triggered pauses (e.g., Resend 401/403). |
+| **`campaign_status`** | `DRAFT`, `SENDING`, `PAUSED`, `PAUSED_ERROR`, `COMPLETED`, `COMPLETED_WITH_ERRORS`, `CANCELLED` | The state gate every handler checks (PRD s3.3 step 3). `PAUSED_ERROR` represents system-triggered pauses (e.g., Resend 401/403 or domain/sender errors). |
 | **`recipient_status`** | `PENDING`, `SENT`, `DELIVERED`, `BOUNCED`, `COMPLAINED`, `SUPPRESSED`, `FAILED`, `CANCELLED` | Forward-only ranking: `SENT` < `DELIVERED`; `BOUNCED` and `COMPLAINED` are terminal and win (PRD s3.6). |
 | **`chunk_status`** | `PLANNED`, `QUEUED`, `SENDING`, `RETRY`, `HELD`, `SENT`, `FAILED`, `CANCELLED`, `NEEDS_REVIEW` | Exactly the PRD s4 list. `SENT` is terminal; `NEEDS_REVIEW` is never auto-retried. |
 | **`template_status`** | `DRAFT`, `PUBLISHED`, `ARCHIVED` | Only `PUBLISHED` templates can be chosen for an active broadcast campaign. |
@@ -63,7 +63,7 @@ The people who operate the dashboard. Every campaign, upload, and suppression ac
 | Field | Type | Constraints | Why it is necessary |
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `PRIMARY KEY` | Stable identity referenced by campaigns, uploads, and suppression rows; avoids mutable email keys. |
-| `email` | `text` | `NOT NULL`, `UNIQUE on lower(email)` | Login identity and contact; uniqueness prevents duplicate accounts. |
+| `email` | `text` | `NOT NULL`, `UNIQUE INDEX users_email_lower_unique ON lower(email)` | Login identity and contact; case-insensitive uniqueness prevents duplicate accounts. |
 | `full_name` | `text` | `NOT NULL` | Shown in campaign lists and in 'launched by / paused by' UI headers. |
 | `role` | `user_role` | `NOT NULL` | Authorization level. |
 | `track_ids` | `uuid[]` | `NOT NULL DEFAULT '{}'` | Tracks a `TRACK_LEAD` may send for. Empty on `CHAIRPERSON`/`ADMIN` means all tracks. |
@@ -83,10 +83,10 @@ The expo tracks. A spreadsheet row carries a track value; templates and email br
 
 | Field | Type | Constraints | Why it is necessary |
 | :--- | :--- | :--- | :--- |
-| `id` | `uuid` | `PRIMARY KEY` | Stable reference for recipients, templates, and user scope. |
+| `id` | `uuid` | `PRIMARY KEY` | Stable reference for templates and user scope. |
 | `name` | `text` | `NOT NULL`, `UNIQUE` | Human-readable track name shown in dashboard UI. |
 | `slug` | `text` | `NOT NULL`, `UNIQUE` | Machine key matched against the spreadsheet's track column during ingestion. |
-| `brand_primary_color`| `text` | `NOT NULL`, `CHECK (brand_primary_color ~ '^#[0-9A-Fa-f]{6}$')` | Injected into the master MJML layout so each track's email is visibly on-brand. |
+| `brand_primary_color`| `text` | `NOT NULL`, `CHECK (brand_primary_color ~ '^#[0-9A-Fa-f]{6}$')` | Injected into the master MJML layout so each track's email is visibly on-brand; validated as a 6-digit hex color. |
 | `logo_url` | `text` | `NULL` | Logo header for layout; must be an absolute HTTPS URL. |
 | `default_reply_to` | `text` | `NULL` | Replies route to the specific track lead rather than a generic no-reply address. |
 | `is_active` | `boolean` | `NOT NULL DEFAULT true` | Allows retiring tracks without breaking historical campaign logs. |
@@ -97,99 +97,108 @@ The expo tracks. A spreadsheet row carries a track value; templates and email br
 
 ### 3.3 `templates`
 *Source: [PRD s4, extended]*  
-Catalog entries: `application-receipt`, `interview-invitation`, `admission-offer`, `rejection-encouragement`, `general-announcement`.
+Catalog entries such as `application-receipt`, `interview-invitation`, `admission-offer`, `rejection-encouragement`, `general-announcement`, plus user-created templates.
 
 | Field | Type | Constraints | Why it is necessary |
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `PRIMARY KEY` | Reference for versions. |
-| `slug` | `text` | `NOT NULL`, `UNIQUE` | Stable catalog key used by the API and Live Preview frame. |
+| `track_id` | `uuid` | `FK tracks.id ON DELETE SET NULL`, `NULL` | `NULL` = generic/master template; set = track-specific branding. |
+| `slug` | `text` | `NULL`, `UNIQUE` | Stable catalog key used by the seed script (upsert target) and template lookup; `NULL` for custom/user-created templates. |
 | `name` | `text` | `NOT NULL` | Display name in the template picker dialog. |
-| `description` | `text` | `NULL` | Helps chairpersons choose the correct template. |
-| `track_id` | `uuid` | `FK tracks.id`, `NULL` | `NULL` = generic/master template; set = track-specific branding. |
+| `description` | `text` | `NULL` | Helps chairpersons choose the correct template in the picker. |
+| `subject` | `text` | `NOT NULL` | Default subject line for the template. |
+| `mjml_content` | `text` | `NOT NULL` | Default MJML source content for the template. |
 | `status` | `template_status` | `NOT NULL DEFAULT 'DRAFT'` | Prevents unfinished or retired templates from being used in broadcasts. |
-| `current_version_id`| `uuid` | `FK template_versions.id`, `NULL`, `DEFERRABLE` | Pointer to the latest published version (deferrable for mutual reference). |
-| `created_by` | `uuid` | `FK users.id`, `NOT NULL` | Accountability for template creation and edits. |
+| `created_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | Accountability for template creation and edits. |
 | `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Standard audit metadata. |
 | `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Standard audit metadata. |
+
+**Deferred columns (documented, not yet in `schema.ts`):**
+
+| Field | Type | Constraints | Why it is necessary | Needed when |
+| :--- | :--- | :--- | :--- | :--- |
+| `current_version_id` | `uuid` | `FK template_versions.id`, `NULL`, `DEFERRABLE` | Pointer to the latest published version. | template publishing workflows pin an active pointer directly on the template row |
 
 ---
 
 ### 3.4 `template_versions`
 *Source: [Added] Required by PRD s3.3 steps 6–7 and s3.4 layer 4 (frozen rendering inputs).*  
-Immutable snapshots of a template. MJML is compiled once when a version is saved or published (PRD s6.4.2); the dispatch send path only runs Handlebars interpolation over `compiled_html`.
+Immutable snapshots of a template. MJML is compiled once when a version is saved or published; the dispatch send path renders against `compiled_html`. Required merge variables are stored inside `variables_schema` (`{ "slug", "variables", "requiredVariables" }`).
 
 | Field | Type | Constraints | Why it is necessary |
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `PRIMARY KEY` | Referenced by `campaigns` row to freeze content. |
 | `template_id` | `uuid` | `FK templates.id ON DELETE CASCADE`, `NOT NULL` | Parent template. |
 | `version_number` | `integer` | `NOT NULL` | Human-readable version counter (`1`, `2`, ...). |
-| `subject_template` | `text` | `NOT NULL` | Handlebars subject line, rendered per recipient. |
-| `mjml_source` | `text` | `NOT NULL` | Editable source so templates can be revised or recompiled. |
-| `compiled_html` | `text` | `NOT NULL` | Precompiled HTML (PRD s4). Avoids running MJML on every chunk, keeping p95 duration < 15s. |
-| `plaintext_template`| `text` | `NOT NULL` | Plaintext fallback for deliverability and accessibility. |
-| `required_variables`| `text[]`| `NOT NULL DEFAULT '{}'` | Merge fields required (e.g. `first_name`). Ingestion rejects sheets missing required fields. |
-| `content_hash` | `text` | `NOT NULL` | SHA-256 of the compiled output; cryptographically verifies sent content. |
-| `created_by` | `uuid` | `FK users.id`, `NOT NULL` | Accountability for template snapshots. |
+| `subject` | `text` | `NOT NULL` | Subject line snapshot for this template version. |
+| `mjml_content` | `text` | `NOT NULL` | MJML source snapshot for this template version. |
+| `compiled_html` | `text` | `NOT NULL` | Precompiled HTML (PRD s4) so chunks do not recompile MJML repeatedly. |
+| `variables_schema` | `jsonb` | `NULL` | Stores template variable metadata (including `{ "slug", "variables", "requiredVariables" }` written by seed/template definitions). |
+| `created_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | Accountability for template snapshots. |
 | `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Snapshot creation timestamp. |
 
 **Indexes & Constraints:**
-- `UNIQUE (template_id, version_number)`
+- `UNIQUE (template_id, version_number)` (`template_versions_template_version_unique`): Prevents duplicate version numbers per template so `ORDER BY version_number DESC LIMIT 1` is deterministic.
 - Rows are **immutable** after publish; updates require creating a new version.
+
+**Deferred columns (documented, not yet in `schema.ts`):**
+
+| Field | Type | Constraints | Why it is necessary | Needed when |
+| :--- | :--- | :--- | :--- | :--- |
+| `plaintext_template` | `text` | `NOT NULL` | Plaintext fallback for deliverability and accessibility. | separate plaintext rendering/storage is added to version snapshots |
+| `content_hash` | `text` | `NOT NULL` | SHA-256 of the compiled output to verify sent content integrity. | cryptographic content-hash verification is wired into version creation and dispatch |
 
 ---
 
 ### 3.5 `campaigns`
-*Source: PRD s4 (named explicitly). Adds `chunk_size`, `epoch`, `test_sent_at` per v2.0.*  
-One broadcast campaign. This row is the state gate every `send-chunk` handler reads before sending (PRD s3.3 step 3). It records who triggered state changes and which test send unlocked dispatch.
+*Source: PRD s4 (named explicitly). Adds `epoch`, `test_sent_at`, per-campaign sender fields, and `last_error`.*  
+One broadcast campaign. This row is the state gate every `send-chunk` handler reads before sending (PRD s3.3 step 3). It records who triggered state changes, sender overrides (falling back to environment defaults during development), and which test send unlocked dispatch.
 
 | Field | Type | Constraints | Why it is necessary |
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `PRIMARY KEY` | Correlation ID required on every log line; forms the Resend idempotency key. |
+| `track_id` | `uuid` | `FK tracks.id ON DELETE SET NULL`, `NULL` | Optional track association for the campaign. |
 | `name` | `text` | `NOT NULL` | Identifies the broadcast in the dashboard list. |
-| `created_by` | `uuid` | `FK users.id`, `NOT NULL` | Ownership and track-scope filtering. |
+| `from_name` | `text` | `NULL` | Per-campaign sender display name; falls back to `DEFAULT_SENDER_NAME` when `NULL`. |
+| `from_email` | `text` | `NULL`, `CHECK (from_email IS NULL OR from_email = lower(from_email))` | Per-campaign sender email; falls back to `DEFAULT_SENDER_EMAIL` when `NULL`. Domain allow-list (`ALLOWED_SENDER_DOMAINS`) is enforced in API logic. |
+| `reply_to_email` | `text` | `NULL`, `CHECK (reply_to_email IS NULL OR reply_to_email = lower(reply_to_email))` | Per-campaign reply-to address; falls back to `tracks.default_reply_to` / defaults when `NULL`. |
+| `template_version_id`| `uuid` | `FK template_versions.id ON DELETE RESTRICT`, `NOT NULL` | Pins the exact content to send (frozen rendering). |
 | `status` | `campaign_status` | `NOT NULL DEFAULT 'DRAFT'` | Authoritative pause/resume/cancel gate. QStash cancellation is best-effort; this stops delivery. |
-| `template_version_id`| `uuid` | `FK template_versions.id`, `NOT NULL` | Pins the exact content to send (frozen rendering). |
-| `from_name` | `text` | `NOT NULL` | Sender display name seen by recipients. |
-| `from_email` | `text` | `NOT NULL`, `CHECK (from_email = lower(from_email))` | Sender address. Domain is verified against `ALLOWED_SENDER_DOMAINS` release gate. |
-| `reply_to_email` | `text` | `NULL` | Routes replies to a designated coordinator. |
-| `chunk_size` | `integer` | `NOT NULL DEFAULT 100`, `CHECK (chunk_size BETWEEN 1 AND 100)` | Resend's batch endpoint maximum is 100. |
-| `epoch` | `integer` | `NOT NULL DEFAULT 0` | The campaign's current epoch. Incremented on every Resume and every Retry-failed; the chunks republished by that action are set to the new value. Part of the QStash dedup IDs (`chunk_{id}_e{epoch}` and `watchdog_{campaignId}_e{epoch}`) so republished messages are not dropped. |
-| `test_sent_at` | `timestamptz` | `NULL` | Pre-flight requirement: a successful test send must exist before dispatch. |
-| `test_sent_by` | `uuid` | `FK users.id`, `NULL` | Accountability for test-send execution. |
-| `test_template_version_id`| `uuid` | `FK template_versions.id`, `NULL` | Version tested; must equal `template_version_id` to prevent dispatch of untested edits. |
+| `epoch` | `integer` | `NOT NULL DEFAULT 0` | Incremented on Resume/Retry-failed; part of QStash dedup IDs (`chunk_{id}_e{epoch}` and `watchdog_{campaignId}_e{epoch}`). |
 | `total_recipients` | `integer` | `NOT NULL DEFAULT 0` | Denominator for progress bars and UI dispatch metrics. |
-| `total_chunks` | `integer` | `NOT NULL DEFAULT 0` | Total units of work; enables ETA calculation and watchdog completion checks. |
 | `sent_count` | `integer` | `NOT NULL DEFAULT 0` | Atomically incremented in the chunk commit transaction (`sent_count = sent_count + n`). |
-| `delivered_count` | `integer` | `NOT NULL DEFAULT 0` | Metric card counter. **Not stored:** derived at read time, see note below. |
-| `bounced_count` | `integer` | `NOT NULL DEFAULT 0` | Monitored to maintain the < 2% bounce rate target. **Not stored:** derived. |
-| `complained_count` | `integer` | `NOT NULL DEFAULT 0` | Spam complaint monitoring. **Not stored:** derived. |
-| `suppressed_count` | `integer` | `NOT NULL DEFAULT 0` | Recipients skipped at send time; feeds the suppression metric card. |
 | `failed_count` | `integer` | `NOT NULL DEFAULT 0` | Feeds the "Needs attention" card. |
-| `last_error` | `text` | `NULL` | Latest systemic failure message shown on the campaign monitor. |
-| `dispatched_by` | `uuid` | `FK users.id`, `NULL` | User who clicked Launch. |
+| `last_error` | `text` | `NULL` | Reason a campaign entered `PAUSED_ERROR` (e.g., `"Resend 403: domain not verified"`), shown on the monitor. Cleared on Resume. |
+| `test_sent_at` | `timestamptz` | `NULL` | Pre-flight requirement: a successful test send must exist before dispatch. |
+| `test_sent_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | Accountability for test-send execution. |
+| `test_template_version_id`| `uuid` | `FK template_versions.id ON DELETE SET NULL`, `NULL` | Version tested; must equal `template_version_id` to prevent dispatch of untested edits. |
+| `dispatched_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | User who clicked Launch. |
 | `dispatched_at` | `timestamptz` | `NULL` | Mass dispatch start time; used for throughput measurement. |
-| `paused_by` | `uuid` | `FK users.id`, `NULL` | User who clicked Pause (`NULL` indicates automated system pause). |
-| `cancelled_by` | `uuid` | `FK users.id`, `NULL` | User who cancelled the campaign. |
+| `paused_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | User who clicked Pause (`NULL` indicates automated system pause). |
+| `cancelled_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | User who cancelled the campaign. |
+| `created_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | Ownership and track-scope filtering. |
 | `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Record creation timestamp. |
 | `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Last update timestamp. |
 
 **Indexes & Constraints:**
-- Partial index on `(status) WHERE status IN ('SENDING', 'PAUSED', 'PAUSED_ERROR')` for fast watchdog scans.
-- Index on `(created_by, created_at DESC)` for user dashboard views.
+- Partial index `campaigns_active_status_idx` on `(status) WHERE status IN ('SENDING', 'PAUSED', 'PAUSED_ERROR')` for watchdog safety-net scans.
+- Index `campaigns_created_by_created_at_idx` on `(created_by, created_at DESC)` for dashboard campaign lists.
+- Check constraints `campaigns_from_email_lower_check` and `campaigns_reply_to_email_lower_check` enforce lowercase normalization when non-null.
 - Watchdog reconciles counters against `grouped COUNT(*)` over `campaign_recipients`.
-- **Delivery counters are derived, not stored.** `delivered_count`, `bounced_count` and `complained_count` are computed for telemetry with a grouped `COUNT(*)` over the `campaign_recipients (campaign_id, status)` index. Webhook-maintained columns would lock the campaign row after a recipient row, the opposite order to Cancel (campaign row, then recipients), and deadlock under load (DISPATCH_FLOW s8).
+- **Delivery counters are derived, not stored.** `delivered_count`, `bounced_count`, and `complained_count` are computed for telemetry with a grouped `COUNT(*)` over the `campaign_recipients (campaign_id, status)` index. Webhook-maintained columns would lock the campaign row after a recipient row, the opposite order to Cancel (campaign row, then recipients), and deadlock under load (DISPATCH_FLOW s8).
 
 **Deferred columns (documented, not yet in `schema.ts`):** nothing in the API writes these today, so they are left out of the schema for now. Add them in a schema-only PR (via Mary) when the feature that needs them is built.
 
 | Field | Type | Constraints | Why it is necessary | Needed when |
 | :--- | :--- | :--- | :--- | :--- |
+| `chunk_size` | `integer` | `NOT NULL DEFAULT 100`, `CHECK (chunk_size BETWEEN 1 AND 100)` | Configurable per-campaign chunk sizing up to Resend's batch limit of 100. | per-campaign chunk sizing is exposed in campaign configuration |
+| `total_chunks` | `integer` | `NOT NULL DEFAULT 0` | Stored total chunk count for ETA/progress displays. | campaign rows persist precomputed chunk counts rather than deriving from `dispatch_chunks` |
 | `cancelled_count` | `integer` | `NOT NULL DEFAULT 0` | Accounts for every recipient after Cancel so counters add up. | a campaign counter for cancelled recipients is wanted (today they can be counted from `campaign_recipients`) |
-| `pause_reason` | `text` | `NULL` | Distinguishes user Pause from `PAUSED_ERROR` (e.g., 'Resend 401') so the UI instructs what to fix. | the send-chunk handler pauses a campaign on a systemic error (`PAUSED_ERROR`) |
+| `pause_reason` | `text` | `NULL` | Distinguishes user Pause from `PAUSED_ERROR` (e.g., 'Resend 401') so the UI instructs what to fix. | a separate `pause_reason` field is needed alongside `last_error` |
 | `watchdog_message_id`| `text` | `NULL` | QStash message ID of the active self-rescheduling watchdog. | the watchdog should track or cancel its own pending message (today it dedups on `watchdog_{campaignId}_e{epoch}`) |
 | `paused_at` | `timestamptz` | `NULL` | Drives the 'Finishing in-flight batch...' UI status. | the dashboard needs a pause timestamp (today in-flight chunks are counted from `lease_until`) |
 | `cancelled_at` | `timestamptz` | `NULL` | Cancellation timestamp. | the dashboard needs a cancellation timestamp (today `updated_at` is the closest value) |
 | `completed_at` | `timestamptz` | `NULL` | Timestamp when all chunks reached terminal states. | the watchdog marks a campaign `COMPLETED` or `COMPLETED_WITH_ERRORS` |
-
 
 ---
 
@@ -199,61 +208,62 @@ One row per spreadsheet ingested into a campaign. Raw file bytes are streamed in
 
 | Field | Type | Constraints | Why it is necessary |
 | :--- | :--- | :--- | :--- |
-| `id` | `uuid` | `PRIMARY KEY` | Referenced by recipient rows. |
+| `id` | `uuid` | `PRIMARY KEY` | Identifies the upload record. |
 | `campaign_id` | `uuid` | `FK campaigns.id ON DELETE CASCADE`, `NOT NULL` | Owning campaign. |
-| `uploaded_by` | `uuid` | `FK users.id`, `NOT NULL` | Accountability for recipient source data. |
-| `original_filename`| `text` | `NOT NULL` | Traces back to source file in the audit modal. |
-| `file_type` | `text` | `NOT NULL`, `CHECK (file_type IN ('csv', 'xlsx'))` | Restricts upload to supported formats. |
-| `file_size_bytes` | `integer` | `NOT NULL`, `CHECK (file_size_bytes <= 4194304)` | Enforces the 4 MB upload limit at data level. |
-| `file_sha256` | `text` | `NOT NULL` | Detects accidental duplicate spreadsheet uploads into the same campaign. |
-| `status` | `upload_status` | `NOT NULL` | Drives UI upload progress and failure feedback. |
-| `rows_total` | `integer` | `NOT NULL DEFAULT 0` | Total spreadsheet rows read. |
-| `rows_valid` | `integer` | `NOT NULL DEFAULT 0` | Rows converted to valid recipients. |
-| `rows_invalid` | `integer` | `NOT NULL DEFAULT 0` | Rows rejected due to malformed addresses. |
-| `rows_duplicate` | `integer` | `NOT NULL DEFAULT 0` | Duplicate rows discarded within the file. |
-| `rows_suppressed` | `integer` | `NOT NULL DEFAULT 0` | Rows filtered out at upload time via `suppression_list`. |
-| `row_issues` | `jsonb` | `NOT NULL DEFAULT '[]'` | Array of `[{row, type, raw_value, detail}]` capped at the first 500 issues. |
-| `row_issues_truncated`| `boolean`| `NOT NULL DEFAULT false` | Indicates if issues exceeded 500, signaling the UI to display "and N more". |
-| `column_mapping` | `jsonb` | `NULL` | Stores header mapping configuration for reproducibility. |
-| `error_message` | `text` | `NULL` | Reason when ingestion fails (e.g. corrupt XLSX zip header). |
-| `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Ingestion start time. |
-| `completed_at` | `timestamptz` | `NULL` | Ingestion completion time. |
+| `filename` | `text` | `NOT NULL` | Source spreadsheet filename shown in upload history/audit UI. |
+| `total_rows` | `integer` | `NOT NULL DEFAULT 0` | Total data rows read from the uploaded spreadsheet. |
+| `valid_rows` | `integer` | `NOT NULL DEFAULT 0` | Rows ingested as valid campaign recipients. |
+| `invalid_rows` | `integer` | `NOT NULL DEFAULT 0` | Rows rejected or flagged during ingestion. |
+| `row_issues` | `jsonb` | `NULL` | Recorded row-level issues/errors encountered during ingestion. |
+| `status` | `upload_status` | `NOT NULL DEFAULT 'PROCESSING'` | Drives UI upload progress and failure feedback (`PROCESSING`, `COMPLETED`, `FAILED`). |
+| `uploaded_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | Accountability for recipient source data. |
+| `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Ingestion start timestamp. |
+
+**Deferred columns (documented, not yet in `schema.ts`):**
+
+| Field | Type | Constraints | Why it is necessary | Needed when |
+| :--- | :--- | :--- | :--- | :--- |
+| `file_type` | `text` | `NOT NULL`, `CHECK (file_type IN ('csv', 'xlsx'))` | Persists normalized file format metadata on the upload row. | upload audit records store explicit format metadata |
+| `file_size_bytes` | `integer` | `NOT NULL`, `CHECK (file_size_bytes <= 4194304)` | Persists byte size audit metadata on the upload row. | upload audit records store file size metadata |
+| `file_sha256` | `text` | `NOT NULL` | Detects duplicate file uploads via content hash. | duplicate file-hash checks are persisted on `uploads` |
+| `rows_duplicate` / `rows_suppressed` | `integer` | `NOT NULL DEFAULT 0` | Granular breakdown of duplicate vs suppressed rows. | upload summaries break out duplicate and suppressed counts separately |
+| `row_issues_truncated` | `boolean` | `NOT NULL DEFAULT false` | Flags whether `row_issues` was capped at a maximum entry count. | issue list truncation is persisted as a boolean column |
+| `column_mapping` | `jsonb` | `NULL` | Stores resolved spreadsheet column mappings. | custom column mapping config is persisted on `uploads` |
+| `error_message` | `text` | `NULL` | Stores top-level failure error message for failed uploads. | failed uploads store a dedicated error message column |
+| `completed_at` | `timestamptz` | `NULL` | Timestamp when ingestion finished. | upload completion timestamps are tracked separately from `created_at` |
 
 ---
 
 ### 3.7 `campaign_recipients`
 *Source: PRD s4 (named explicitly). Status enum adds `SUPPRESSED`, `FAILED`, `CANCELLED`.*  
-The per-recipient record: destination address, merge variables, delivery state, and provider message IDs.
+The per-recipient record: destination address, full recipient name, merge variables, delivery state, and provider message IDs.
 
 | Field | Type | Constraints | Why it is necessary |
 | :--- | :--- | :--- | :--- |
 | `id` | `uuid` | `PRIMARY KEY` | Sent as Resend tag (`recipient_id`) so webhooks correlate even if batch responses are lost. |
 | `campaign_id` | `uuid` | `FK campaigns.id ON DELETE CASCADE`, `NOT NULL` | Parent campaign. |
-| `upload_id` | `uuid` | `FK uploads.id`, `NOT NULL` | Traces recipient to origin upload. |
-| `track_id` | `uuid` | `FK tracks.id`, `NULL` | Resolves track branding and enables per-track delivery analytics. |
 | `position` | `integer` | `NOT NULL` | Preserves source order; ensures deterministic chunk planning. |
 | `email` | `text` | `NOT NULL`, `CHECK (email = lower(email))` | Lower-cased destination address for exact suppression matching. |
-| `first_name` | `text` | `NULL` | Template variable `{{first_name}}`. |
-| `last_name` | `text` | `NULL` | Template variable `{{last_name}}`. |
-| `merge_data` | `jsonb` | `NOT NULL DEFAULT '{}'` | Dynamic merge fields (interview time, score, track data) for Handlebars. |
+| `recipient_name` | `text` | `NOT NULL` | Full recipient name from source data; renderer derives `{{first_name}}` from its first word. |
+| `merge_data` | `jsonb` | `NOT NULL` | Dynamic merge fields (interview time, score, track data, extra columns) for template rendering. |
 | `status` | `recipient_status` | `NOT NULL DEFAULT 'PENDING'` | Forward-only lifecycle state. |
-| `chunk_id` | `uuid` | `FK dispatch_chunks.id`, `NULL` | Links recipient to its dispatch chunk. |
 | `resend_message_id`| `text` | `NULL` | Message ID from Resend batch response; links webhooks to recipients. |
-| `failure_reason` | `text` | `NULL` | Error details for `FAILED` rows (e.g., provider rejection). |
+| `error_code` | `text` | `NULL` | Error code or failure detail recorded for `FAILED` or rejected recipients. |
+| `attempt_count` | `integer` | `NOT NULL DEFAULT 0` | Number of send attempts made for this recipient. |
+| `last_attempt_at` | `timestamptz` | `NULL` | Timestamp of the most recent send attempt. |
 | `sent_at` | `timestamptz` | `NULL` | Provider acceptance timestamp. |
 | `delivered_at` | `timestamptz` | `NULL` | Delivery webhook timestamp. |
 | `bounced_at` | `timestamptz` | `NULL` | Bounce webhook timestamp. |
-| `bounce_type` | `text` | `NULL` | Distinguishes hard vs soft bounces; only hard bounces auto-suppress. |
+| `bounce_type` | `text` | `NULL` | Resend `bounce.type` (`'Permanent'`, `'Transient'`, `'Undetermined'`) or `'Suppressed'`; only `'Permanent'` auto-suppresses. |
 | `complained_at` | `timestamptz` | `NULL` | Spam complaint webhook timestamp. |
 | `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Creation timestamp. |
-| `updated_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Last update timestamp. |
 
 **Indexes & Constraints:**
-- `UNIQUE (campaign_id, email)`: Primary defense against duplicate sends in a single campaign.
-- Index on `(campaign_id, status)` for chunk planning, counters, and "Needs attention" queries.
-- Index on `(campaign_id, position)` for deterministic ordering during chunk planning.
-- Partial unique index on `(resend_message_id) WHERE resend_message_id IS NOT NULL` for $O(1)$ webhook lookup.
-- Index on `(chunk_id)`.
+- `UNIQUE (campaign_id, position)` (`campaign_recipients_campaign_position_unique`): Prevents concurrent uploads from assigning duplicate positions and preserves deterministic ordering.
+- `UNIQUE (campaign_id, email)` (`campaign_recipients_campaign_email_unique`): Prevents duplicate recipient rows within a single campaign.
+- `CHECK (email = lower(email))` (`campaign_recipients_email_lower_check`): Enforces lower-cased email storage.
+- Index `campaign_recipients_campaign_status_idx` on `(campaign_id, status)` for chunk planning, counters, and "Needs attention" queries.
+- Partial unique index `campaign_recipients_resend_message_id_unique` on `(resend_message_id) WHERE resend_message_id IS NOT NULL` for webhook lookup.
 
 ---
 
@@ -271,13 +281,15 @@ The unit of work: **1 QStash message = 1 chunk of up to 100 recipients = 1 Resen
 | `status` | `chunk_status` | `NOT NULL DEFAULT 'PLANNED'` | Claim state machine. `SENT` is terminal; duplicates short-circuit immediately. |
 | `epoch` | `integer` | `NOT NULL DEFAULT 0` | Increment on Resume; embedded in QStash dedup ID (`chunk_{id}_e{epoch}`). |
 | `attempt_count` | `integer` | `NOT NULL DEFAULT 0` | Claim counter; enables retry thresholds and DLQ escalation. |
+| `max_attempts` | `integer` | `NOT NULL DEFAULT 5` | Maximum allowed delivery attempts before escalating to failed/needs-review handling. |
+| `next_attempt_at` | `timestamptz` | `NULL` | Scheduled earliest time for the next retry attempt. |
 | `lease_until` | `timestamptz` | `NULL` | Lease expiration (`now() + 120s`). Prevents concurrent handler execution; allows recovery on crash. |
 | `qstash_message_id`| `text` | `NULL` | Stored QStash message ID for cancellations and console tracing. |
 | `idempotency_key` | `text` | `NOT NULL`, `UNIQUE` | `ecx/{campaignId}/chunk-{chunkId}`: Resend idempotency key, stable across all attempts and epochs. |
 | `recipient_count`| `integer` | `NOT NULL` | Planned recipient count; speeds up dashboards without array unnesting. |
 | `last_error` | `text` | `NULL` | Latest failure description displayed in the "Needs attention" card. |
 | `last_provider_status`| `integer`| `NULL` | HTTP status returned by Resend (429, 5xx, 400, 401, 409). |
-| `attempt_log` | `jsonb` | `NOT NULL DEFAULT '[]'` | Append-only log of the 10 most recent attempts: `{n, at, outcome, provider_status, duration_ms, error}`. |
+| `attempt_log` | `jsonb` | `NOT NULL DEFAULT '[]'` | Append-only log of the 10 most recent attempts: `{n, at, outcome, provider_status, returned_status, duration_ms, bisect_depth, error}`. |
 | `first_attempt_at`| `timestamptz`| `NULL` | Start of ambiguity window. Chunks unresolved after 24h become `NEEDS_REVIEW` (PRD s3.4). |
 | `provider_response`| `jsonb` | `NULL` | Raw Resend batch response (message IDs) for reconciliation if DB commit fails after send. |
 | `sent_at` | `timestamptz` | `NULL` | Recorded at successful DB commit; used for throughput analytics. |
@@ -286,8 +298,9 @@ The unit of work: **1 QStash message = 1 chunk of up to 100 recipients = 1 Resen
 
 **Indexes & Constraints:**
 - `UNIQUE (campaign_id, chunk_index)` (`dispatch_chunks_campaign_chunk_index_unique`): Guarantees that chunk planning is strictly idempotent.
-- Index on `(campaign_id, status)` for watchdog sweeps and dashboard polling.
-- Partial index on `(lease_until) WHERE status = 'SENDING'` for efficient discovery of expired leases.
+- Index `dispatch_chunks_campaign_status_idx` on `(campaign_id, status)` for watchdog sweeps and dashboard polling.
+- Partial index `dispatch_chunks_lease_until_idx` on `(lease_until) WHERE status = 'SENDING'` for efficient discovery of expired leases.
+- Check constraint `dispatch_chunks_recipient_ids_len` (`cardinality(recipient_ids) BETWEEN 1 AND 100`).
 - `attempt_log` is trimmed to the last 10 entries during `UPDATE` to maintain row size.
 
 ---
@@ -306,39 +319,45 @@ Global do-not-email list checked at upload and rechecked at send time (PRD s3.3 
 | `source_recipient_id`| `uuid` | `NULL` (no FK) | Recipient ID tag; retained even after old campaigns are purged. |
 | `source_event_id` | `text` | `NULL` | Links to the specific webhook event that created the suppression. |
 | `notes` | `text` | `NULL` | Administrator notes on manual additions. |
-| `created_by` | `uuid` | `FK users.id`, `NULL` | `NULL` for automated webhooks; set for manual admin additions. |
+| `created_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | `NULL` for automated webhooks; set for manual admin additions. |
 | `removed_at` | `timestamptz` | `NULL` | Soft removal timestamp instead of hard `DELETE`. Preserves audit evidence. |
-| `removed_by` | `uuid` | `FK users.id`, `NULL` | Admin user who lifted the suppression. |
+| `removed_by` | `uuid` | `FK users.id ON DELETE SET NULL`, `NULL` | Admin user who lifted the suppression. |
 | `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Timestamp when consent was withdrawn or bounce was recorded. |
 
 **Indexes & Constraints:**
-- Partial unique index: `UNIQUE (email) WHERE removed_at IS NULL`. Ensures one active suppression per address while allowing re-suppression if removed.
+- Partial unique index `suppression_list_email_active_unique`: `UNIQUE (email) WHERE removed_at IS NULL`. Ensures one active suppression per address while allowing re-suppression if removed.
+- Check constraint `suppression_list_email_lower_check`: `CHECK (email = lower(email))`.
 - Send-time and upload-time suppression checks must **always filter `WHERE removed_at IS NULL`**.
 - Rows are retained permanently even if old campaigns are archived.
 
 ---
 
 ### 3.10 `webhook_events`
-*Source: PRD s4 (named explicitly: svix_id PK, type, received_at).*  
-Deduplication ledger that makes webhook processing idempotent by `svix_id`, protecting against Resend/Svix duplicate and out-of-order deliveries.
+*Source: PRD s4 (named explicitly).*  
+Deduplication ledger that makes webhook processing idempotent by `event_id` (the Svix event ID), protecting against Resend/Svix duplicate and out-of-order deliveries.
 
 | Field | Type | Constraints | Why it is necessary |
 | :--- | :--- | :--- | :--- |
-| `svix_id` | `text` | `PRIMARY KEY` | Svix event ID; duplicate deliveries fail unique insert with `ON CONFLICT DO NOTHING`. |
-| `type` | `text` | `NOT NULL` | Event type (`email.delivered`, `email.bounced`, `email.complained`). |
-| `received_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Timestamp when webhook hit the API. |
-| `resend_message_id`| `text` | `NULL` | Fallback mapping to recipient record. |
-| `campaign_id` | `uuid` | `NULL` (no FK) | Extracted from Resend email tag; enables mapping if batch response was lost. |
+| `id` | `uuid` | `PRIMARY KEY` | Surrogate primary key for the webhook event log row. |
+| `event_id` | `text` | `NOT NULL`, `UNIQUE` | Svix event ID; duplicate deliveries use `ON CONFLICT DO NOTHING` for idempotency. |
+| `event_type` | `text` | `NOT NULL` | Event type (`email.delivered`, `email.bounced`, `email.complained`, etc.). |
+| `provider` | `text` | `NOT NULL DEFAULT 'resend'` | Event provider identifier. |
+| `payload` | `jsonb` | `NOT NULL` | Raw event payload for diagnostic inspection and replay. |
+| `resend_message_id`| `text` | `NULL` | Fallback mapping to `campaign_recipients.resend_message_id`. |
+| `campaign_id` | `uuid` | `NULL` (no FK) | Extracted from Resend email tag; deliberately lacks FK so late webhooks succeed after purge. |
 | `recipient_id` | `uuid` | `NULL` (no FK) | Extracted from Resend email tag; deliberately lacks FK so late webhooks succeed after purge. |
 | `provider_event_at`| `timestamptz`| `NULL` | Provider's event timestamp; allows forward-only rules to ignore stale out-of-order webhooks. |
 | `process_result` | `text` | `NULL`, `CHECK (process_result IN ('APPLIED', 'IGNORED_STALE', 'IGNORED', 'UNMAPPED', 'ERROR'))` | Audit trail for debugging and testing. `IGNORED` marks test sends and event types the service does not act on. |
-| `payload` | `jsonb` | `NULL` | Raw event payload for diagnostic replay. |
+| `processed` | `boolean` | `NOT NULL DEFAULT false` | Indicates whether the webhook event has completed processing. |
+| `processed_at` | `timestamptz` | `NULL` | Timestamp when webhook processing finished. |
+| `error_message` | `text` | `NULL` | Error message recorded when webhook processing fails. |
+| `created_at` | `timestamptz` | `NOT NULL DEFAULT now()` | Timestamp when webhook was recorded. |
 
 **Indexes & Constraints:**
-- Index on `(resend_message_id)`.
-- Index on `(campaign_id, received_at)`.
-- Implemented as `event_id text UNIQUE` (holding the svix-id) with a surrogate `id` PK, and `created_at` for `received_at`: identical `ON CONFLICT DO NOTHING` semantics (CRYPTO_MIDDLEWARE_PLAN s3).
-- Handler write path must execute as a single indexed transaction so the webhook endpoint returns 200 within milliseconds.
+- Index `webhook_events_resend_message_id_idx` on `(resend_message_id)`.
+- Index `webhook_events_campaign_created_idx` on `(campaign_id, created_at)`.
+- Check constraint `webhook_events_process_result_check` enforcing valid `process_result` values.
+- Handler write path executes in a single indexed transaction so the webhook endpoint returns promptly.
 
 ---
 
@@ -350,8 +369,8 @@ Eight tables from an earlier 18-table draft were consolidated into the 10 tables
 | :--- | :--- | :--- |
 | **`user_tracks`** | `users.track_ids (uuid[])` | Replaced join table with array. Track IDs are validated by API logic rather than DB foreign keys. |
 | **`api_tokens`** | `users.token_version` + signed JWT/session | Replaced database-stored tokens with self-contained signed tokens. Incrementing `token_version` revokes all active tokens. No per-token naming. |
-| **`sender_domains`** | Environment settings: `ALLOWED_SENDER_DOMAINS` & `DNS_RELEASE_GATE_PASSED`; `campaigns.from_email` | Domain validation gate is enforced via environment config and pre-flight API checks rather than an in-app database table. |
-| **`upload_row_issues`**| `uploads.row_issues (jsonb, first 500)` + `uploads.row_issues_truncated` | Truncated to first 500 issues per upload. Aggregate counters (`rows_invalid`) remain exact. |
+| **`sender_domains`** | Environment settings (`ALLOWED_SENDER_DOMAINS`, `DEFAULT_SENDER_EMAIL`, `DEFAULT_SENDER_NAME`) + `campaigns.from_email` / `from_name` / `reply_to_email` | Domain allow-list validation is enforced in API logic rather than an in-app database table. |
+| **`upload_row_issues`**| `uploads.row_issues (jsonb)` + `uploads.invalid_rows` | Row issue details are stored in `uploads.row_issues` rather than a separate relational table. |
 | **`chunk_attempts`** | `dispatch_chunks.attempt_log (jsonb, last 10)` + `last_provider_status` | Detailed SQL analysis across chunks is traded for a lightweight, self-contained attempt log on each chunk. |
 | **`test_sends`** | `campaigns.test_sent_at`, `test_sent_by`, `test_template_version_id` | Only the latest successful test send is preserved on the campaign; previous failed test history is omitted. |
 | **`audit_log`** | `campaigns.dispatched_by/paused_by/cancelled_by` + `suppression_list.created_by/removed_by` + structured app logs | Unified system-wide audit table replaced by direct actor foreign keys on target rows and structured JSON log lines containing `campaign_id` and `chunk_id`. |
@@ -363,37 +382,20 @@ Eight tables from an earlier 18-table draft were consolidated into the 10 tables
 
 ```mermaid
 erDiagram
-    users ||--o{ campaigns : "owns / dispatches / pauses"
+    users ||--o{ campaigns : "creates / dispatches / pauses / cancels"
     users ||--o{ uploads : "uploads"
     users ||--o{ templates : "authors"
     users ||--o{ template_versions : "versions"
+    users ||--o{ suppression_list : "creates / removes"
     tracks ||--o{ templates : "brands"
-    tracks ||--o{ campaign_recipients : "categorizes"
+    tracks ||--o{ campaigns : "scopes"
     templates ||--o{ template_versions : "snapshots"
     template_versions ||--o{ campaigns : "pins content"
     campaigns ||--o{ uploads : "ingests"
     campaigns ||--o{ campaign_recipients : "targets"
     campaigns ||--o{ dispatch_chunks : "plans into"
-    uploads ||--o{ campaign_recipients : "sources"
-    dispatch_chunks ||--o{ campaign_recipients : "contains (1..100)"
     campaigns ||--o{ suppression_list : "causes suppression (optional)"
 ```
-
-| Relationship | Implemented By | Purpose |
-| :--- | :--- | :--- |
-| **`users` 1 — N `campaigns`** | `campaigns.created_by` (also `dispatched_by`, `paused_by`, `cancelled_by`, `test_sent_by`) | Ownership, RBAC filtering, and operational accountability. |
-| **`users` 1 — N `uploads` / `templates`** | `uploaded_by` / `created_by` | User audit attribution. |
-| **`tracks` 1 — N `templates` / `recipients`** | `templates.track_id`, `campaign_recipients.track_id` | Track branding and per-track analytics. |
-| **`users` N — M `tracks` (soft)** | `users.track_ids` (array) | Track lead scope enforcement. |
-| **`templates` 1 — N `template_versions`** | `template_versions.template_id` | Immutable version history. |
-| **`template_versions` 1 — N `campaigns`** | `campaigns.template_version_id`, `test_template_version_id` | Frozen rendering inputs and test verification lock. |
-| **`campaigns` 1 — N `uploads`** | `uploads.campaign_id` | Source tracking and ingestion audit. |
-| **`uploads` 1 — N `campaign_recipients`** | `campaign_recipients.upload_id` | Row traceability. |
-| **`campaigns` 1 — N `campaign_recipients`** | `campaign_recipients.campaign_id` | Recipient manifest. |
-| **`campaigns` 1 — N `dispatch_chunks`** | `dispatch_chunks.campaign_id` | Units of work for queue execution. |
-| **`dispatch_chunks` 1 — N `campaign_recipients`**| `campaign_recipients.chunk_id` (+ `recipient_ids` array) | Chunk membership and bisection resolution. |
-| **`campaigns` 1 — N `suppression_list`** | `suppression_list.source_campaign_id` | Tracks which send caused bounces or complaints. |
-| **`webhook_events` $\rightarrow$ `campaign_recipients`**| Soft link via `campaign_id` and `recipient_id` tags | Decoupled mapping that survives data archiving. |
 
 ---
 
@@ -411,3 +413,5 @@ erDiagram
    Campaign deletion cascades to `uploads`, `campaign_recipients`, and `dispatch_chunks`. In contrast, `suppression_list` and `webhook_events` deliberately use `ON DELETE SET NULL` or no foreign keys so compliance records survive campaign deletions.
 5. **Observability via Structured Logs:**
    Because unified audit and attempt tables were consolidated, every log line produced by `apps/api` must include `campaign_id` and `chunk_id` for complete log correlation.
+6. **Row Level Security (RLS):**
+   All tables enable Row Level Security (`ALTER TABLE "<table>" ENABLE ROW LEVEL SECURITY;`) with no public policies so Supabase Data API roles have no access while the API connects as table owner. Any new table must enable RLS in the migration that creates it.

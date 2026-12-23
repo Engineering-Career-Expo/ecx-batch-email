@@ -1,0 +1,28 @@
+import { createBrowserRouter, Navigate } from "react-router";
+import { AppLayout } from "@/components/layout/app-layout";
+import { ProtectedRoute } from "@/components/layout/protected-route";
+import { CampaignPage } from "@/pages/campaign-page";
+import { CampaignsPage } from "@/pages/campaigns-page";
+import { LoginPage } from "@/pages/login-page";
+import { NewCampaignPage } from "@/pages/new-campaign-page";
+import { SuppressionPage } from "@/pages/suppression-page";
+
+export const router = createBrowserRouter([
+  { path: "/login", element: <LoginPage /> },
+  {
+    element: <ProtectedRoute />,
+    children: [
+      {
+        element: <AppLayout />,
+        children: [
+          { index: true, element: <Navigate to="/campaigns" replace /> },
+          { path: "campaigns", element: <CampaignsPage /> },
+          { path: "campaigns/new", element: <NewCampaignPage /> },
+          { path: "campaigns/:campaignId", element: <CampaignPage /> },
+          { path: "suppression", element: <SuppressionPage /> },
+        ],
+      },
+    ],
+  },
+  { path: "*", element: <Navigate to="/" replace /> },
+]);

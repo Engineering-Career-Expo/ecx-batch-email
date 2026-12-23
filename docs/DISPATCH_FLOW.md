@@ -106,6 +106,7 @@ Chunks are pushed into QStash using the QStash batch publish endpoint:
 - **State Transition:** The returned QStash message ID is stored in `dispatch_chunks.qstash_message_id`, and chunk status transitions from `PLANNED` to `QUEUED`.
 - **Watchdog Enrollment:** A delayed message targeting `{APP_BASE_URL}/internal/jobs/watchdog` is published to initiate campaign health monitoring.
 - **Handling Partial Publish Failures:** If QStash publishing fails part-way, the endpoint returns an error. Unsent chunks remain `PLANNED`. The user can click "Retry dispatch"; re-publishing only selects `PLANNED` chunks, and deduplication IDs guarantee zero duplicate deliveries.
+- **Failure Callback (`services/queue/chunk-failed.ts`):** QStash calls it after the last retry, and also after a 489. The original message arrives base64-encoded in `sourceBody`. The chunk is settled only when the callback's `sourceMessageId` equals the chunk's stored `qstash_message_id`, so a superseded message (the watchdog republished the chunk, or retry-failed re-planned it) can never fail a chunk that has a live one. A matching chunk in `QUEUED` or `RETRY`, or `SENDING` with an expired lease, becomes `FAILED`; its `PENDING` recipients become `FAILED` with `error_code = 'CHUNK_FAILED'` and `failed_count` moves with them, under the campaign row lock. Any other state (already settled by send-chunk, or inside a live lease) is acknowledged with 200 and left alone. The watchdog then completes the campaign as `COMPLETED_WITH_ERRORS`, and "Retry failed chunks" (§6.4) is the way back.
 
 ---
 
@@ -262,6 +263,7 @@ The system guarantees that recipients receive at most one email per campaign, ev
 ### The 24-Hour Ambiguity Window
 Resend stores idempotency keys for 24 hours. If a chunk's execution status remains unresolved (e.g. handler crashed, network went down, database was unreachable) for more than 24 hours:
 - The self-rescheduling watchdog moves the chunk to `NEEDS_REVIEW`.
+- send-chunk's lease claim also refuses any chunk first attempted more than 23 hours ago, atomically with the claim, and moves it to `NEEDS_REVIEW` (answering 489). So a late QStash retry, a resume of an old `HELD` chunk, or a campaign whose watchdog chain died can never reach Resend after the key has expired. A chunk inside a live lease is left to its holder.
 - The chunk is **never auto-retried**.
 - An operator reconciles delivery status against Resend logs using the email tags (`campaign_id`, `chunk_id`) before taking manual action.
 
@@ -311,7 +313,7 @@ flowchart TD
 
 ### 6.2 Resume Campaign
 1. User clicks **Resume** $\rightarrow$ `POST /api/v1/campaigns/:id/resume`.
-2. In one transaction that first locks the campaign row, the database sets `campaigns.status = 'SENDING'` and `epoch = epoch + 1`.
+2. In one transaction that first locks the campaign row, the database sets `campaigns.status = 'SENDING'` and `epoch = epoch + 1`, and clears `last_error`.
 3. The API resets every `HELD` chunk, and any `PLANNED` chunk that a pause stopped before it was published, to `PLANNED` under the new epoch. `QUEUED` and `RETRY` chunks keep their live QStash messages, which now pass the gate.
 4. Chunks are re-published to QStash, after the transaction commits, using the incremented epoch in the deduplication key:
    - `Upstash-Deduplication-Id: chunk_{chunkId}_e{newEpoch}`
@@ -342,6 +344,8 @@ If Resend account limits are compromised or an organization-wide incident occurs
 2. QStash immediately halts delivery across **all active campaigns** without discarding queued messages.
 3. Resuming the flow control key continues delivery seamlessly.
 
+The same operation from the repo, using the QStash credentials in `apps/api/.env`: `npm --prefix apps/api run queue:kill-switch -- pause|resume|status`. Campaign statuses do not change; chunks already inside send-chunk finish.
+
 ---
 
 ## 7. Self-Rescheduling Watchdog & Stuck-Chunk Recovery
@@ -363,8 +367,17 @@ flowchart LR
 ```
 
 - **Zero Idle Cost:** The watchdog message only exists while a campaign is actively in `SENDING` status. Once all chunks reach terminal states (`SENT`, `FAILED`, `CANCELLED`, `NEEDS_REVIEW`), the watchdog stops re-scheduling itself.
-- **Dedup and re-arming:** the watchdog's deduplication ID is `watchdog_{campaignId}_e{epoch}`. Re-running a half-failed dispatch at the same epoch is therefore dropped as a duplicate by QStash, even if the original watchdog has already fired. For that reason the watchdog re-publishes itself on every run while chunks are still in flight, and does not rely on dispatch to re-arm it.
-- **Safety Net Schedule:** A single low-frequency QStash Schedule (hourly) runs system-wide to revive any campaign whose watchdog message was lost.
+- **Dedup and re-arming:** dispatch, resume and retry-failed arm run 0 with deduplication ID `watchdog_{campaignId}_e{epoch}`; each later run re-arms the next as `watchdog_{campaignId}_e{epoch}_r{run}` (body `{campaignId, epoch, run}`). QStash keeps a dedup ID for 10 minutes, so re-running a half-failed dispatch at the same epoch inside that window is dropped as a duplicate; that is why the watchdog re-publishes itself on every run while chunks are still in flight, and does not rely on dispatch to re-arm it. A run whose re-arm fails answers 503, so QStash retries the run (every step is idempotent). A run for an older epoch, or for a campaign no longer `SENDING`, stops the chain.
+- **What one run does, in order** (`services/queue/watchdog.ts`):
+  1. Chunks first attempted more than 23 hours ago (one hour inside Resend's 24-hour key, the same margin as §6.4) and not inside a live lease → `NEEDS_REVIEW`.
+  2. `HELD` chunks in a `SENDING` campaign (a delivery that read `PAUSED` just before a resume committed) → `PLANNED` at the current epoch.
+  3. `SENDING` chunks with an expired lease → `RETRY`, and `QUEUED` / `RETRY` chunks untouched for 15 minutes (message lost) are re-published with deduplication ID `chunk_{chunkId}_e{epoch}_a{attempt_count}`, so QStash does not drop them as the original.
+  4. `PLANNED` chunks are published through the same path as dispatch.
+  5. Under the campaign row lock, `sent_count` / `failed_count` are recomputed from recipient statuses; if no chunk is `PLANNED`, `QUEUED`, `SENDING`, `RETRY` or `HELD`, the campaign becomes `COMPLETED`, or `COMPLETED_WITH_ERRORS` when any chunk is `FAILED` / `NEEDS_REVIEW` or any recipient `FAILED`.
+- **Safety Net Schedule:** A single QStash Schedule (`0 * * * *` UTC, schedule ID `ecx-watchdog-sweep`, created or updated by `npm --prefix apps/api run queue:schedules`) calls `/internal/jobs/watchdog-sweep` hourly to revive any campaign whose watchdog chain was lost (`services/queue/watchdog-sweep.ts`).
+  - **Heartbeat:** every watchdog run first writes `{epoch, run, at}` to Upstash Redis under `ecx:wd:{campaignId}` (kept 48h). Best effort: a Redis failure never stops a run.
+  - **Sweep rule:** for each `SENDING` campaign, a beat at the current epoch less than 5 minutes old means the chain is alive. Otherwise the sweep re-arms the run the chain would have armed next: `run + 1` for a stale beat, run 0 when there is no beat or it is from an older epoch. Because that is the same dedup ID the chain itself would publish, a chain that was only slow is collapsed by QStash rather than duplicated.
+  - A failed re-arm answers 503 so QStash retries the sweep; campaigns already re-armed dedup on the retry. If Redis cannot be read, every chain is treated as lost.
 
 ---
 
