@@ -71,17 +71,20 @@ export interface CampaignCounters {
   cancelled: number;
 }
 
-export interface Campaign {
+export interface CampaignSummary {
   id: string;
   name: string;
   status: CampaignStatus;
   trackId: string | null;
   templateVersionId: string;
   totalRecipients: number;
-  createdBy: { id: string; fullName: string };
+  createdBy: { id: string; fullName: string } | null;
   createdAt: string;
   updatedAt: string;
   dispatchedAt: string | null;
+}
+
+export interface Campaign extends CampaignSummary {
   epoch: number;
   testSentAt: string | null;
   testTemplateVersionId: string | null;
