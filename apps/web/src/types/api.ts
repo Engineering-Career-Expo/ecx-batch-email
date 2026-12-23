@@ -150,3 +150,44 @@ export interface Track {
   slug: string;
   brandPrimaryColor: string;
 }
+
+export type TemplateStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
+
+export interface TemplateVersionSummary {
+  id: string;
+  versionNumber: number;
+  subject: string;
+  variables: string[];
+  requiredVariables: string[];
+  createdAt: string;
+}
+
+export interface TemplateSummary {
+  id: string;
+  slug: string | null;
+  name: string;
+  description: string | null;
+  trackId: string | null;
+  status: TemplateStatus;
+  latestVersion: TemplateVersionSummary | null;
+  updatedAt: string;
+}
+
+export interface TemplatePreview {
+  templateId: string;
+  versionId: string;
+  subject: string;
+  html: string;
+  text: string;
+  sampleData: Record<string, unknown>;
+  missingVariables: string[];
+}
+
+export interface CreateCampaignInput {
+  name: string;
+  templateId: string;
+  trackId: string | null;
+  fromName?: string;
+  fromEmail?: string;
+  replyToEmail?: string;
+}
