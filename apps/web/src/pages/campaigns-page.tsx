@@ -1,6 +1,7 @@
 import { Link, useSearchParams } from "react-router";
 import { AlertTriangle, CalendarDays, Loader2, Mails, Plus, RotateCw, SearchX, Send, SlidersHorizontal, UserRoundX, Users } from "lucide-react";
 import { EmptyState } from "@/components/empty-state";
+import { FilterPills, type FilterOption } from "@/components/filter-pills";
 import { PageHeader } from "@/components/page-header";
 import { CampaignStatusBadge, campaignStatuses } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
@@ -11,10 +12,9 @@ import { useCampaigns } from "@/hooks/use-campaigns";
 import { useTracks } from "@/hooks/use-tracks";
 import { getErrorMessage } from "@/lib/api";
 import { formatDate, formatNumber } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import type { CampaignStatus, CampaignSummary, Track } from "@/types/api";
 
-const statusFilters: { value: CampaignStatus | undefined; label: string }[] = [
+const statusFilters: FilterOption<CampaignStatus | undefined>[] = [
   { value: undefined, label: "All" },
   { value: "DRAFT", label: "Drafts" },
   { value: "SENDING", label: "Sending" },
@@ -92,30 +92,13 @@ export function CampaignsPage() {
       />
 
       <div className="flex items-center gap-2 lg:justify-between lg:gap-3">
-        <div className="-ml-4 min-w-0 flex-1 overflow-x-auto pl-4 [mask-image:linear-gradient(to_right,black_85%,transparent)] [scrollbar-width:none] sm:ml-0 sm:pl-0 lg:flex-none lg:[mask-image:none] [&::-webkit-scrollbar]:hidden">
-          <div role="group" aria-label="Filter by status" className="flex w-max gap-1 rounded-2xl border border-slate-200 bg-white p-1 shadow-sm">
-            {statusFilters.map((filter) => {
-              const active = filter.value === status;
-              return (
-                <button
-                  key={filter.label}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={(event) => {
-                    setFilter("status", filter.value);
-                    event.currentTarget.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "center" });
-                  }}
-                  className={cn(
-                    "whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium transition-colors",
-                    active ? "bg-ecx-navy text-white shadow" : "text-slate-500 hover:bg-slate-100 hover:text-slate-900",
-                  )}
-                >
-                  {filter.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <FilterPills
+          label="Filter by status"
+          options={statusFilters}
+          value={status}
+          onChange={(value) => setFilter("status", value)}
+          className="flex-1 lg:flex-none"
+        />
 
         {showTrackFilter && (
           <Select value={trackId ?? ALL_TRACKS} onValueChange={(value) => setFilter("track", value === ALL_TRACKS ? undefined : value)}>

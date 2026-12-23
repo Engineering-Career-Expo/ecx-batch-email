@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import type { CampaignStatus, ChunkStatus, RecipientStatus } from "@/types/api";
+import type { CampaignStatus, ChunkStatus, RecipientStatus, SuppressionReason } from "@/types/api";
 
 export type StatusTone = "slate" | "blue" | "amber" | "orange" | "red" | "green";
 
@@ -82,3 +82,15 @@ export const chunkStatuses: Record<ChunkStatus, { label: string; tone: StatusTon
   CANCELLED: { label: "Cancelled", tone: "slate" },
   NEEDS_REVIEW: { label: "Needs review", tone: "orange" },
 };
+
+export const suppressionReasons: Record<SuppressionReason, { label: string; tone: StatusTone }> = {
+  HARD_BOUNCE: { label: "Hard bounce", tone: "red" },
+  COMPLAINT: { label: "Complaint", tone: "orange" },
+  UNSUBSCRIBE: { label: "Unsubscribed", tone: "amber" },
+  MANUAL: { label: "Added by hand", tone: "slate" },
+};
+
+export function SuppressionReasonBadge({ reason, className }: { reason: SuppressionReason; className?: string }) {
+  const { label, tone } = suppressionReasons[reason];
+  return <StatusBadge label={label} tone={tone} className={className} />;
+}
