@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, Navigate, useNavigate } from "react-router";
-import { AlertCircle, ArrowLeft, Check, Eye, FileText, Loader2, Sparkles } from "lucide-react";
+import { ArrowLeft, Check, Eye, FileText, Loader2, Sparkles } from "lucide-react";
+import { ErrorNote } from "@/components/error-note";
 import { PageHeader } from "@/components/page-header";
+import { SectionCard } from "@/components/section-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,7 +12,7 @@ import { useCurrentUser } from "@/hooks/use-auth";
 import { useCreateCampaign } from "@/hooks/use-campaigns";
 import { useTemplatePreview, useTemplates } from "@/hooks/use-templates";
 import { useTracks } from "@/hooks/use-tracks";
-import { ApiError, getFieldErrors } from "@/lib/api";
+import { ApiError, getErrorMessage, getFieldErrors } from "@/lib/api";
 import { cn, isEmail } from "@/lib/utils";
 import type { TemplateSummary } from "@/types/api";
 
@@ -87,7 +89,7 @@ export function NewCampaignPage() {
 
       <form noValidate onSubmit={onSubmit} className="grid gap-6 lg:grid-cols-2 lg:items-start">
         <div className="space-y-6 lg:col-start-1">
-          <FormSection step={1} title="Details">
+          <SectionCard step={1} title="Details">
             <div className="space-y-2">
               <Label htmlFor="campaign-name">Campaign name</Label>
               <Input
@@ -130,9 +132,9 @@ export function NewCampaignPage() {
               </Select>
               <FieldError id="campaign-track-error" message={trackError} />
             </div>
-          </FormSection>
+          </SectionCard>
 
-          <FormSection step={2} title="Template">
+          <SectionCard step={2} title="Template">
             {trackValue === "" ? (
               <p className="rounded-2xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
                 Choose who it's for first, then pick a template.
@@ -144,7 +146,7 @@ export function NewCampaignPage() {
                 ))}
               </div>
             ) : templates.isError ? (
-              <ErrorNote message={errorMessage(templates.error)} />
+              <ErrorNote message={getErrorMessage(templates.error)} />
             ) : usableTemplates.length === 0 ? (
               <p className="rounded-2xl bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
                 No templates are ready for this track yet.
@@ -165,9 +167,9 @@ export function NewCampaignPage() {
               </fieldset>
             )}
             <FieldError id="campaign-template-error" message={templateError} />
-          </FormSection>
+          </SectionCard>
 
-          <FormSection step={3} title="Sender" hint="Optional">
+          <SectionCard step={3} title="Sender" hint="Optional">
             <label className="group flex cursor-pointer items-start gap-3">
               <input
                 type="checkbox"
@@ -235,7 +237,7 @@ export function NewCampaignPage() {
                 <p className="text-xs text-slate-500 sm:col-span-2">Blank fields use the default.</p>
               </div>
             )}
-          </FormSection>
+          </SectionCard>
         </div>
 
         <aside className="lg:sticky lg:top-6 lg:col-start-2 lg:row-span-2 lg:row-start-1">
@@ -245,13 +247,13 @@ export function NewCampaignPage() {
             html={preview.data?.html}
             missing={preview.data?.missingVariables ?? []}
             loading={preview.isFetching && !preview.data}
-            error={preview.isError ? errorMessage(preview.error) : undefined}
+            error={preview.isError ? getErrorMessage(preview.error) : undefined}
           />
         </aside>
 
         <div className="space-y-4 lg:col-start-1">
           {createCampaign.isError && (
-            <ErrorNote message={hasSenderError ? "Check the sender details above." : errorMessage(createCampaign.error)} />
+            <ErrorNote message={hasSenderError ? "Check the sender details above." : getErrorMessage(createCampaign.error)} />
           )}
           <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
             <Button asChild variant="outline" className="h-11 rounded-xl bg-white px-5">
@@ -265,21 +267,6 @@ export function NewCampaignPage() {
         </div>
       </form>
     </div>
-  );
-}
-
-function FormSection({ step, title, hint, children }: { step: number; title: string; hint?: string; children: ReactNode }) {
-  return (
-    <section className="space-y-5 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-      <div className="flex items-center gap-3">
-        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ecx-navy text-sm font-semibold text-white">
-          {step}
-        </span>
-        <h2 className="text-lg font-semibold">{title}</h2>
-        {hint && <span className="ml-auto text-right text-xs text-slate-500">{hint}</span>}
-      </div>
-      {children}
-    </section>
   );
 }
 
@@ -428,15 +415,6 @@ function FieldError({ id, message }: { id?: string; message?: string }) {
   );
 }
 
-function ErrorNote({ message }: { message: string }) {
-  return (
-    <div role="alert" className="flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-      <p>{message}</p>
-    </div>
-  );
-}
-
 function emailError(submitted: boolean, value: string): string | undefined {
   return submitted && value.trim() !== "" && !isEmail(value.trim()) ? "Enter a valid email address." : undefined;
 }
@@ -451,8 +429,4 @@ function senderErrors(error: unknown): { fromName?: string; fromEmail?: string; 
     fromEmail: fields.fromEmail && "Enter a valid email address.",
     replyToEmail: fields.replyToEmail && "Enter a valid email address.",
   };
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof ApiError ? error.message : "Something went wrong. Please try again.";
 }
