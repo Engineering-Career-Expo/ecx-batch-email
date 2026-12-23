@@ -1,7 +1,11 @@
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router";
-import { AlertTriangle, ArrowLeft, Send, SearchX } from "lucide-react";
+import { AlertTriangle, ArrowLeft, SearchX } from "lucide-react";
+import { DispatchStartedNotice } from "@/components/campaign/dispatch-started-notice";
 import { DraftActions } from "@/components/campaign/draft-actions";
+import { RetryDispatchNotice } from "@/components/campaign/retry-dispatch-notice";
+import { SendPanel } from "@/components/campaign/send-panel";
+import { isTestCurrent, TestSendPanel } from "@/components/campaign/test-send-panel";
 import { UploadPanel } from "@/components/campaign/upload-panel";
 import { EmptyState } from "@/components/empty-state";
 import { SectionCard } from "@/components/section-card";
@@ -70,17 +74,21 @@ export function CampaignPage() {
               >
                 <UploadPanel campaign={data} />
               </SectionCard>
-              <SectionCard step={2} title="Test and send">
-                <p className="flex items-center gap-3 rounded-2xl bg-slate-50 px-4 py-4 text-sm text-slate-500">
-                  <Send className="h-4 w-4 shrink-0 text-slate-400" />
-                  Send yourself a test first, then send it to everyone on the list.
-                </p>
+              <SectionCard step={2} title="Test email" done={isTestCurrent(data)}>
+                <TestSendPanel campaign={data} />
+              </SectionCard>
+              <SectionCard step={3} title="Send">
+                <SendPanel campaign={data} />
               </SectionCard>
             </>
           ) : (
-            <SectionCard title="Progress">
-              <p className="text-sm text-slate-500">This campaign has been sent to {formatNumber(data.totalRecipients)} recipients.</p>
-            </SectionCard>
+            <>
+              <DispatchStartedNotice campaign={data} />
+              <RetryDispatchNotice campaign={data} />
+              <SectionCard title="Progress">
+                <p className="text-sm text-slate-500">This campaign has been sent to {formatNumber(data.totalRecipients)} recipients.</p>
+              </SectionCard>
+            </>
           )}
         </div>
         <CampaignOverview campaign={data} track={track} />

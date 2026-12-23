@@ -1,11 +1,14 @@
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useMutationState, useQuery, useQueryClient, type MutationState } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import type {
   CampaignResponse,
   CampaignStatus,
   CampaignSummary,
   CreateCampaignInput,
+  DispatchPreview,
+  DispatchResult,
   Paginated,
+  TestSendResult,
   UploadReport,
 } from "@/types/api";
 
@@ -18,6 +21,8 @@ export const campaignKeys = {
   all: ["campaigns"] as const,
   list: (filters: CampaignFilters) => ["campaigns", "list", filters] as const,
   detail: (id: string) => ["campaigns", "detail", id] as const,
+  dispatchPreview: (id: string) => ["campaigns", "detail", id, "dispatch-preview"] as const,
+  dispatch: (id: string) => ["campaigns", "dispatch", id] as const,
 };
 
 const PAGE_SIZE = 24;
@@ -91,4 +96,39 @@ export function useDeleteCampaign(id: string) {
       return queryClient.invalidateQueries({ queryKey: ["campaigns", "list"] });
     },
   });
+}
+
+export function useDispatchPreview(id: string, enabled = true, refetchInterval: number | false = false) {
+  return useQuery({
+    queryKey: campaignKeys.dispatchPreview(id),
+    queryFn: () => api.get<DispatchPreview>(`/campaigns/${id}/dispatch-preview`),
+    enabled,
+    staleTime: 0,
+    refetchInterval,
+  });
+}
+
+export function useTestSend(id: string) {
+  const invalidate = useInvalidateCampaign(id);
+  return useMutation({
+    mutationFn: () => api.post<TestSendResult>(`/campaigns/${id}/test-send`),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDispatchCampaign(id: string) {
+  const invalidate = useInvalidateCampaign(id);
+  return useMutation({
+    mutationKey: campaignKeys.dispatch(id),
+    mutationFn: () => api.post<DispatchResult>(`/campaigns/${id}/dispatch`),
+    onSettled: invalidate,
+  });
+}
+
+export function useLastDispatch(id: string) {
+  const states = useMutationState({
+    filters: { mutationKey: campaignKeys.dispatch(id) },
+    select: (mutation) => mutation.state as MutationState<DispatchResult, Error>,
+  });
+  return states.at(-1);
 }

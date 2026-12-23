@@ -144,6 +144,27 @@ export interface DispatchPreview {
   blockers: DispatchBlocker[];
 }
 
+export interface TestSendResult {
+  campaignId: string;
+  messageId: string;
+  sentTo: string;
+  testedTemplateVersionId: string;
+  usedSampleRecipient: boolean;
+  sentAt: string;
+}
+
+export interface DispatchResult {
+  campaignId: string;
+  status: CampaignStatus;
+  chunkCount: number;
+  publishedChunks: number;
+  recipientCount: number;
+  suppressedCount: number;
+  estimatedSeconds: number;
+  estimatedCompletionAt: string;
+  watchdogArmed: boolean;
+}
+
 export interface Track {
   id: string;
   name: string;
