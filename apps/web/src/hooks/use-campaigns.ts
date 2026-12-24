@@ -93,6 +93,14 @@ export function useUploadRecipients(id: string) {
   });
 }
 
+export function useRemoveRecipient(id: string) {
+  const invalidate = useInvalidateCampaign(id);
+  return useMutation({
+    mutationFn: (recipientId: string) => api.delete<void>(`/campaigns/${id}/recipients/${recipientId}`),
+    onSettled: invalidate,
+  });
+}
+
 export function useRenameCampaign(id: string) {
   const invalidate = useInvalidateCampaign(id);
   return useMutation({
