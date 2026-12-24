@@ -89,6 +89,10 @@ export function campaignDetail(overrides: Partial<Campaign> = {}): Campaign {
     updatedAt: "2026-12-20T10:00:00Z",
     dispatchedAt: null,
     epoch: 0,
+    fromName: null,
+    fromEmail: null,
+    replyToEmail: null,
+    lastError: null,
     testSentAt: null,
     testTemplateVersionId: null,
     counters: {
