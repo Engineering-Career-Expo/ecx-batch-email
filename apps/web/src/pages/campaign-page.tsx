@@ -76,6 +76,12 @@ export function CampaignPage() {
                 hint={data.totalRecipients > 0 ? `${formatNumber(data.totalRecipients)} on the list` : undefined}
               >
                 <UploadPanel campaign={data} />
+                {data.totalRecipients > 0 && (
+                  <div className="space-y-3 border-t border-slate-100 pt-5">
+                    <h3 className="text-sm font-semibold text-slate-700">On the list</h3>
+                    <RecipientList campaignId={data.id} live={false} editable />
+                  </div>
+                )}
               </SectionCard>
               <SectionCard step={2} title="Test email" done={isTestCurrent(data)}>
                 <TestSendPanel campaign={data} />
