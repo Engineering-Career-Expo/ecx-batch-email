@@ -172,6 +172,16 @@ describe.skipIf(!available)("GET /api/v1/campaigns/:id/dispatch-preview", () => 
     expect(res.body).toMatchObject({ pendingRecipients: 0, chunkCount: 0, estimatedSeconds: 0 });
   });
 
+  it("checks the campaign's own from address, not the default, as dispatch does", async () => {
+    const { app, deps } = f.harness();
+    const campaign = await f.createCampaign({ sender: { fromEmail: "desk@mail.ecx.com.ng" } });
+    await f.markTested(campaign.id);
+    expect(codes((await preview(app, campaign.id)).body)).toEqual(["SENDER_DOMAIN_NOT_ALLOWED"]);
+
+    deps.settings = { ...deps.settings, allowedSenderDomains: ["mail.ecx.com.ng"] };
+    expect(codes((await preview(app, campaign.id)).body)).toEqual([]);
+  });
+
   it("reports NO_SENDABLE_RECIPIENTS when every pending recipient is suppressed", async () => {
     const { app } = f.harness();
     const campaign = await f.createCampaign({ recipients: 3 });
@@ -187,6 +197,100 @@ describe.skipIf(!available)("GET /api/v1/campaigns/:id/dispatch-preview", () => 
       },
     ]);
     expect(res.body).toMatchObject({ sendableRecipients: 0, chunkCount: 0, estimatedSeconds: 0 });
+  });
+
+  // --- required template variables -------------------------------------------
+
+  it("lists MISSING_REQUIRED_VARIABLES with a count per variable, worded exactly as dispatch's 409", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion(["interview_at", "meet_url"]);
+    const campaign = await f.createCampaign({ recipients: 5, versionId: version });
+    await f.setMergeData(campaign.id, { interview_at: "Mon 1 Dec, 10:00" }, [1, 2, 3, 4]);
+    await f.setMergeData(campaign.id, { meet_url: "https://meet.example/abc" }, [1, 2]);
+    await f.markTested(campaign.id, version);
+
+    const res = await preview(app, campaign.id);
+    // Most-missing first, whatever order the template lists them in.
+    expect(res.body.blockers).toEqual([
+      {
+        code: "MISSING_REQUIRED_VARIABLES",
+        message: "Some recipients are missing required values: meet_url (3), interview_at (1).",
+        details: {
+          variables: [
+            { name: "meet_url", missing: 3 },
+            { name: "interview_at", missing: 1 },
+          ],
+        },
+      },
+    ]);
+
+    const refused = await dispatch(app, campaign.id);
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.message).toBe(res.body.blockers[0].message);
+    expect(refused.body.error.details).toEqual({ reason: "MISSING_REQUIRED_VARIABLES", ...res.body.blockers[0].details });
+  });
+
+  it("counts a value that is only whitespace, or null, as missing", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion(["meet_url"]);
+    const campaign = await f.createCampaign({ recipients: 4, versionId: version });
+    await f.setMergeData(campaign.id, { meet_url: "https://meet.example/abc" }, [1]);
+    await f.setMergeData(campaign.id, { meet_url: "   " }, [2]);
+    await f.setMergeData(campaign.id, { meet_url: "\t\n" }, [3]);
+    await f.setMergeData(campaign.id, { meet_url: null }, [4]);
+    await f.markTested(campaign.id, version);
+
+    const res = await preview(app, campaign.id);
+    expect(res.body.blockers).toEqual([
+      {
+        code: "MISSING_REQUIRED_VARIABLES",
+        message: "3 recipients have no value for meet_url.",
+        details: { variables: [{ name: "meet_url", missing: 3 }] },
+      },
+    ]);
+  });
+
+  it("never reports a variable the renderer supplies itself", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion(["first_name", "full_name", "email", "unsubscribe_url", "current_year", "subject"]);
+    const campaign = await f.createCampaign({ recipients: 2, versionId: version });
+    // The fixture puts first_name in merge_data; take it out so only the
+    // system variable could satisfy it.
+    await f.sql`update campaign_recipients set merge_data = merge_data - 'first_name' where campaign_id = ${campaign.id}`;
+    await f.markTested(campaign.id, version);
+
+    expect((await preview(app, campaign.id)).body.blockers).toEqual([]);
+  });
+
+  it("ignores recipients that are not PENDING", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion(["meet_url"]);
+    const campaign = await f.createCampaign({ recipients: 3, versionId: version });
+    await f.setMergeData(campaign.id, { meet_url: "https://meet.example/abc" }, [1]);
+    await f.sql`update campaign_recipients set status = 'CANCELLED' where campaign_id = ${campaign.id} and position in (2, 3)`;
+    await f.markTested(campaign.id, version);
+
+    const res = await preview(app, campaign.id);
+    expect(res.body).toMatchObject({ pendingRecipients: 1, blockers: [] });
+  });
+
+  it("lists missing variables after the test send and before NO_SENDABLE_RECIPIENTS, in dispatch's order", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion(["meet_url"]);
+    const campaign = await f.createCampaign({ recipients: 2, versionId: version });
+    await f.suppress(campaign.email(1), campaign.email(2));
+
+    const res = await preview(app, campaign.id);
+    expect(codes(res.body)).toEqual(["TEST_SEND_REQUIRED", "MISSING_REQUIRED_VARIABLES", "NO_SENDABLE_RECIPIENTS"]);
+  });
+
+  it("does not check variables when there is nobody to send to", async () => {
+    const { app } = f.harness();
+    const version = await f.createVersion(["meet_url"]);
+    const campaign = await f.createCampaign({ recipients: 0, versionId: version });
+    await f.markTested(campaign.id, version);
+
+    expect(codes((await preview(app, campaign.id)).body)).toEqual(["NO_RECIPIENTS"]);
   });
 
   it("reports INVALID_STATUS for a campaign that is not DRAFT or SENDING", async () => {

@@ -432,6 +432,17 @@ To enable parallel development without blocking, team members must adhere to the
     "rowIssuesTruncated": false
   }
   ```
+* **Changing a Draft's Recipients:**
+  Both routes need `upload:create` (track-scoped) and a `DRAFT` campaign.
+  - **Upload:** `POST /api/v1/campaigns/:id/recipients/upload?mode=append|replace` returns `201` with the audit object above. `append` is the default. `replace` swaps the whole list for the file's. Any other mode or query parameter is a `400`.
+  - **Remove one:** `DELETE /api/v1/campaigns/:id/recipients/:recipientId` returns `204` with no body.
+  - **Errors:** check `error.details.reason` where there is one.
+
+    | Status | `reason` | Meaning |
+    | :--- | :--- | :--- |
+    | `404` | none | The campaign or recipient does not exist, or the recipient belongs to another campaign. |
+    | `409` | `CAMPAIGN_NOT_DRAFT` | The campaign is no longer a `DRAFT`. |
+    | `400` | `REPLACE_EMPTY` | The replacement file has no valid recipients. The existing list is kept, and the response has no row report. |
 * **Campaign Telemetry Polling Schema:**
   `GET /api/v1/campaigns/:id` returns the campaign with live counters, computed in Postgres from recipient and chunk statuses on every read. The response is sent with `Cache-Control: no-store`, and the monitor polls it while a campaign is sending. Timestamps are ISO 8601 strings.
   ```json
@@ -448,6 +459,10 @@ To enable parallel development without blocking, team members must adhere to the
       "updatedAt": "2026-12-09T10:05:00.000Z",
       "dispatchedAt": "2026-12-09T10:05:00.000Z",
       "epoch": 1,
+      "fromName": "ECX Interviews",
+      "fromEmail": "interviews@ecx.com.ng",
+      "replyToEmail": null,
+      "lastError": null,
       "testSentAt": "2026-12-09T10:02:00.000Z",
       "testTemplateVersionId": "uuid",
       "counters": {
@@ -471,6 +486,8 @@ To enable parallel development without blocking, team members must adhere to the
     }
   }
   ```
+  - **`fromName`, `fromEmail` and `replyToEmail`** are the campaign's own values as stored. `null` means the default applies: `DEFAULT_SENDER_NAME`, `DEFAULT_SENDER_EMAIL`, and the track's default reply-to if it has one. They are set on create and cannot be changed with `PATCH`.
+  - **`lastError`** is why the campaign entered `PAUSED_ERROR`. Resume clears it; cancel keeps it.
   - **`counters.sent`** counts every recipient the provider accepted: `SENT + DELIVERED + BOUNCED + COMPLAINED`. It never falls as delivery webhooks arrive, so the progress bar never moves backwards. `delivered`, `bounced` and `complained` are subsets of it.
   - **Every other counter** counts the recipients in exactly one status. `pending + SENT-only + delivered + bounced + complained + suppressed + failed + cancelled = counters.totalRecipients`.
   - **`campaign.totalRecipients`** is the stored total set at upload time. **`counters.totalRecipients`** is the live row count. The two match unless rows are added or removed after upload.

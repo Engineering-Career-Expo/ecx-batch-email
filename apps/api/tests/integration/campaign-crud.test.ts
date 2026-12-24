@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { Express } from "express";
+import { drizzle } from "drizzle-orm/postgres-js";
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { db } from "../../src/db/index.js";
 import { encodeCursor } from "../../src/lib/keyset-cursor.js";
+import { getCampaign } from "../../src/services/campaigns/crud.js";
 import { createControlPlaneFixtures } from "../helpers/control-plane.js";
-import { databaseAvailable } from "../helpers/db.js";
+import { databaseAvailable, testSql } from "../helpers/db.js";
 
 /**
  * Campaign CRUD, telemetry and recipient listing against real Postgres.
@@ -351,6 +354,65 @@ describe.skipIf(!available)("campaign CRUD", () => {
         cancelled: 0,
       });
       expect(res.body.campaign.status).toBe("SENDING");
+    });
+
+    it("returns the stored sender and the last error", async () => {
+      const sender = { fromName: "ECX Interviews", fromEmail: "interviews@ecx.com.ng", replyToEmail: "desk@ecx.com.ng" };
+      const c = await f.createCampaign({ status: "PAUSED_ERROR", sender });
+      await sql`update campaigns set last_error = 'Resend 403: domain not verified' where id = ${c.id}`;
+
+      const res = await as("admin").get(`${PATH}/${c.id}`);
+      expect(res.body.campaign).toMatchObject({ ...sender, lastError: "Resend 403: domain not verified" });
+    });
+
+    it("returns null, not the default, for sender fields the campaign does not set", async () => {
+      const c = await f.createCampaign();
+      const res = await as("admin").get(`${PATH}/${c.id}`);
+      expect(res.body.campaign).toMatchObject({ fromName: null, fromEmail: null, replyToEmail: null, lastError: null });
+    });
+
+    // Supabase's transaction pooler never answers queries pipelined on one
+    // connection. Plain Postgres does, so only the overlap itself can be tested.
+    it("never has two queries in flight, on the pool or in a transaction", async () => {
+      const c = await f.createCampaign({ recipients: 1 });
+      const client = testSql();
+      let active = 0;
+      let most = 0;
+      let total = 0;
+      const track = (target: { unsafe: (...args: never[]) => PromiseLike<unknown> }) => {
+        const unsafe = target.unsafe;
+        target.unsafe = (...args) => {
+          total++;
+          most = Math.max(most, ++active);
+          const query = unsafe(...args);
+          const done = () => void active--;
+          query.then(done, done);
+          return query;
+        };
+      };
+
+      try {
+        track(client as never);
+        const begin = client.begin as unknown as (fn: (tx: never) => unknown) => Promise<unknown>;
+        Object.assign(client, {
+          begin: (fn: (tx: never) => unknown) =>
+            begin((tx) => {
+              track(tx);
+              return fn(tx);
+            }),
+        });
+        const tracked = drizzle(client);
+        await getCampaign(tracked, c.id);
+        await tracked.transaction((tx) => getCampaign(tx, c.id));
+      } finally {
+        await client.end();
+      }
+      expect(total).toBe(6);
+      expect(most).toBe(1);
+    });
+
+    it("limits the app's own client to one query at a time per connection", () => {
+      expect(db.$client.options.max_pipeline).toBe(1);
     });
 
     it("enforces scope and answers 404 / 400 for missing or malformed ids", async () => {

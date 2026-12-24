@@ -47,6 +47,13 @@ describe("resendTestEmailSender", () => {
     );
   });
 
+  it("passes the reply-to on when the email has one", async () => {
+    const send = vi.fn(async () => ({ data: { id: "re_123" }, error: null }));
+
+    await sender(send).send({ ...email, replyTo: "desk@ecx.com.ng" });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ replyTo: "desk@ecx.com.ng" }), expect.anything());
+  });
+
   it("surfaces an API rejection with its status and message", async () => {
     const send = vi.fn(async () => ({
       data: null,

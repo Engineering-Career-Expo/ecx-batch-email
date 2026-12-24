@@ -313,7 +313,7 @@ flowchart TD
 
 ### 6.2 Resume Campaign
 1. User clicks **Resume** $\rightarrow$ `POST /api/v1/campaigns/:id/resume`.
-2. In one transaction that first locks the campaign row, the database sets `campaigns.status = 'SENDING'` and `epoch = epoch + 1`.
+2. In one transaction that first locks the campaign row, the database sets `campaigns.status = 'SENDING'` and `epoch = epoch + 1`, and clears `last_error`.
 3. The API resets every `HELD` chunk, and any `PLANNED` chunk that a pause stopped before it was published, to `PLANNED` under the new epoch. `QUEUED` and `RETRY` chunks keep their live QStash messages, which now pass the gate.
 4. Chunks are re-published to QStash, after the transaction commits, using the incremented epoch in the deduplication key:
    - `Upstash-Deduplication-Id: chunk_{chunkId}_e{newEpoch}`

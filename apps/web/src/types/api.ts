@@ -86,6 +86,13 @@ export interface CampaignSummary {
 
 export interface Campaign extends CampaignSummary {
   epoch: number;
+  /** null means the default sender applies. */
+  fromName: string | null;
+  fromEmail: string | null;
+  /** null means the track's default reply-to applies, if it has one. */
+  replyToEmail: string | null;
+  /** Why the campaign entered PAUSED_ERROR; null again after a resume. */
+  lastError: string | null;
   testSentAt: string | null;
   testTemplateVersionId: string | null;
   counters: CampaignCounters;

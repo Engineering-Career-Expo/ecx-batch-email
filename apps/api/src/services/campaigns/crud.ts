@@ -105,6 +105,12 @@ export interface CampaignCounters {
 
 export interface CampaignDetail extends CampaignSummary {
   epoch: number;
+  /** The campaign's own sender, as stored. null means the default applies (see CreateCampaignInput). */
+  fromName: string | null;
+  fromEmail: string | null;
+  replyToEmail: string | null;
+  /** Why the campaign entered PAUSED_ERROR. Cleared on resume. */
+  lastError: string | null;
   testSentAt: Date | null;
   testTemplateVersionId: string | null;
   counters: CampaignCounters;
@@ -186,6 +192,10 @@ export async function getCampaign(q: Queryable, campaignId: string): Promise<Cam
     .select({
       ...summaryColumns,
       epoch: campaigns.epoch,
+      fromName: campaigns.fromName,
+      fromEmail: campaigns.fromEmail,
+      replyToEmail: campaigns.replyToEmail,
+      lastError: campaigns.lastError,
       testSentAt: campaigns.testSentAt,
       testTemplateVersionId: campaigns.testTemplateVersionId,
     })
@@ -195,10 +205,17 @@ export async function getCampaign(q: Queryable, campaignId: string): Promise<Cam
     .limit(1);
   if (!row) throw new NotFoundError("Campaign not found");
 
-  const [live, chunks] = await Promise.all([counters(q, campaignId), chunkSummary(q, campaignId)]);
+  // One after the other: q can be a transaction, where max_pipeline does not
+  // apply and concurrent queries hang on the transaction pooler (db/index.ts).
+  const live = await counters(q, campaignId);
+  const chunks = await chunkSummary(q, campaignId);
   return {
     ...toSummary(row),
     epoch: row.epoch,
+    fromName: row.fromName,
+    fromEmail: row.fromEmail,
+    replyToEmail: row.replyToEmail,
+    lastError: row.lastError,
     testSentAt: row.testSentAt,
     testTemplateVersionId: row.testTemplateVersionId,
     counters: live,
