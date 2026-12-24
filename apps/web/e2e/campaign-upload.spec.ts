@@ -143,6 +143,26 @@ test("keeps the drop zone highlighted while dragging over its icon", async ({ pa
   await expect(zone).not.toHaveClass(/border-primary /);
 });
 
+test("shows the sender, or which default applies", async ({ page, api }) => {
+  const server = serveCampaign(api);
+  await page.goto("/campaigns/c-1");
+  const overview = page.getByRole("complementary");
+  const row = (label: string) => overview.locator("dl > div").filter({ has: page.locator("dt", { hasText: new RegExp(`^${label}$`) }) });
+  await expect(row("From name").locator("dd")).toHaveText("ECX default");
+  await expect(row("From email").locator("dd")).toHaveText("ECX default");
+  await expect(row("Reply-to").locator("dd")).toHaveText("Track default");
+
+  server.campaign = { ...server.campaign, fromName: "ECX Web Team", fromEmail: "web@ecx.com.ng", replyToEmail: "help@ecx.com.ng" };
+  await page.reload();
+  await expect(row("From name").locator("dd")).toHaveText("ECX Web Team");
+  await expect(row("From email").locator("dd")).toHaveText("web@ecx.com.ng");
+  await expect(row("Reply-to").locator("dd")).toHaveText("help@ecx.com.ng");
+
+  server.campaign = { ...server.campaign, trackId: null, replyToEmail: null };
+  await page.reload();
+  await expect(row("Reply-to").locator("dd")).toHaveText("None");
+});
+
 test("renames and deletes a draft", async ({ page, api }) => {
   const server = serveCampaign(api);
   await page.goto("/campaigns/c-1");

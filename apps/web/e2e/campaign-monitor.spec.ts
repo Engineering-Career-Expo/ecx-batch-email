@@ -217,6 +217,20 @@ test("explains a pause caused by an error", async ({ page, api }) => {
   await expect(page.getByText(/1 batch needs a manual check/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Retry failed batches" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Resume" })).toHaveCount(1);
+  await expect(page.getByText("Check what went wrong, then resume.")).toBeVisible();
+});
+
+test("shows the reason sending stopped", async ({ page, api }) => {
+  serveCampaign(api, {
+    ...sending,
+    status: "PAUSED_ERROR",
+    lastError: "Resend rejected the sender domain (403).",
+    chunks: { total: 13, byStatus: { ...zeroChunks, SENT: 8, HELD: 5 } },
+  });
+  await page.goto("/campaigns/c-1");
+  const note = page.getByRole("status").filter({ hasText: "Sending stopped because of an error." });
+  await expect(note).toContainText("Fix it, then resume.");
+  await expect(note).toContainText("Reason: Resend rejected the sender domain (403).");
 });
 
 test("counts sent from the API total without adding delivered again", async ({ page, api }) => {
