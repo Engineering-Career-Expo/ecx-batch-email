@@ -100,3 +100,41 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm --prefix apps/web run build
+
+  web-e2e:
+    name: Web - browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install
+        working-directory: .
+        run: npm ci
+
+      # Chromium plus the system libraries it needs on Ubuntu.
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+
+      # The API is mocked in the browser (e2e/support/mock-api.ts), so this
+      # needs no database, API server or secrets. CI=true makes
+      # playwright.config.ts forbid test.only, retry once, start its own Vite
+      # server and report failures inline on the PR.
+      - name: Type-check and run the browser tests
+        run: npm run test:e2e
+
+      # Traces open with `npx playwright show-trace <zip>` or trace.playwright.dev.
+      - name: Upload traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: apps/web/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
