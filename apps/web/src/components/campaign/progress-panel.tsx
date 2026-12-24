@@ -119,7 +119,14 @@ function StatusNote({ campaign }: { campaign: Campaign }) {
     case "PAUSED_ERROR":
       return (
         <Note tone="red" icon={<CircleAlert className="h-4 w-4" />}>
-          Sending stopped because of an error. Check what went wrong, then resume.
+          {campaign.lastError ? (
+            <span className="min-w-0">
+              Sending stopped because of an error. Fix it, then resume.
+              <span className="mt-1 block break-words font-normal">Reason: {campaign.lastError}</span>
+            </span>
+          ) : (
+            "Sending stopped because of an error. Check what went wrong, then resume."
+          )}
         </Note>
       );
     case "COMPLETED":

@@ -159,7 +159,28 @@ function CampaignOverview({ campaign, track }: { campaign: Campaign; track?: Tra
           </span>
         </OverviewRow>
       </dl>
+      <h3 className="mt-5 border-t border-slate-100 pt-5 text-sm font-semibold uppercase tracking-wide text-slate-400">Sender</h3>
+      <dl className="mt-3 space-y-3 text-sm">
+        <OverviewRow label="From name">
+          <SenderValue value={campaign.fromName} fallback="ECX default" />
+        </OverviewRow>
+        <OverviewRow label="From email">
+          <SenderValue value={campaign.fromEmail} fallback="ECX default" />
+        </OverviewRow>
+        <OverviewRow label="Reply-to">
+          <SenderValue value={campaign.replyToEmail} fallback={campaign.trackId ? "Track default" : "None"} />
+        </OverviewRow>
+      </dl>
     </aside>
+  );
+}
+
+function SenderValue({ value, fallback }: { value: string | null; fallback: string }) {
+  if (value === null) return <span className="font-normal text-slate-400">{fallback}</span>;
+  return (
+    <span title={value} className="block truncate">
+      {value}
+    </span>
   );
 }
 
