@@ -10,7 +10,7 @@ const issueLabels: Record<RowIssueType, { label: string; className: string }> = 
   SYSTEM_ERROR: { label: "Couldn't read", className: "bg-red-50 text-red-700" },
 };
 
-export function UploadReportView({ report }: { report: UploadReport }) {
+export function UploadReportView({ report }: { report: Omit<UploadReport, "uploadId"> }) {
   const stats = [
     { label: "Added", value: report.rowsValid, className: "text-emerald-600" },
     { label: "Invalid", value: report.rowsInvalid, className: "text-ecx-red" },

@@ -12,7 +12,7 @@ import { useCurrentUser } from "@/hooks/use-auth";
 import { useCreateCampaign } from "@/hooks/use-campaigns";
 import { useTemplatePreview, useTemplates } from "@/hooks/use-templates";
 import { useTracks } from "@/hooks/use-tracks";
-import { ApiError, getErrorMessage, getFieldErrors } from "@/lib/api";
+import { ApiError, getErrorMessage, getErrorReason, getFieldErrors } from "@/lib/api";
 import { cn, isEmail } from "@/lib/utils";
 import type { TemplateSummary } from "@/types/api";
 
@@ -421,8 +421,7 @@ function emailError(submitted: boolean, value: string): string | undefined {
 
 function senderErrors(error: unknown): { fromName?: string; fromEmail?: string; replyToEmail?: string } {
   if (!(error instanceof ApiError)) return {};
-  const { reason } = (error.details ?? {}) as { reason?: string };
-  if (reason === "SENDER_DOMAIN_NOT_ALLOWED") return { fromEmail: error.message };
+  if (getErrorReason(error) === "SENDER_DOMAIN_NOT_ALLOWED") return { fromEmail: error.message };
   const fields = getFieldErrors(error);
   return {
     fromName: fields.fromName && "Use letters, numbers and normal punctuation only.",

@@ -69,6 +69,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   return body as T;
 }
 
+export function getErrorReason(error: unknown): string | undefined {
+  if (!(error instanceof ApiError) || typeof error.details !== "object" || error.details === null) return undefined;
+  const { reason } = error.details as { reason?: unknown };
+  return typeof reason === "string" ? reason : undefined;
+}
+
 export function getFieldErrors(error: unknown): Record<string, string[] | undefined> {
   if (!(error instanceof ApiError) || typeof error.details !== "object" || error.details === null) return {};
   const { fieldErrors } = error.details as { fieldErrors?: unknown };

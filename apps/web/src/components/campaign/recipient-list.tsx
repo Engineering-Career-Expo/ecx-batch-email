@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { Loader2, Users } from "lucide-react";
+import { Loader2, Trash2, Users } from "lucide-react";
 import { ErrorNote } from "@/components/error-note";
 import { RecipientStatusBadge, recipientStatuses } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { useRecipients } from "@/hooks/use-campaigns";
+import { useRemoveRecipient, useRecipients } from "@/hooks/use-campaigns";
 import { getErrorMessage } from "@/lib/api";
 import { formatDateTime } from "@/lib/format";
+import { recipientErrorMessage } from "@/lib/recipient-errors";
 import type { RecipientItem, RecipientStatus } from "@/types/api";
 
 const ALL = "all";
@@ -22,27 +23,38 @@ function problem(recipient: RecipientItem) {
   return undefined;
 }
 
-export function RecipientList({ campaignId, live }: { campaignId: string; live: boolean }) {
+interface RecipientListProps {
+  campaignId: string;
+  live: boolean;
+  editable?: boolean;
+}
+
+export function RecipientList({ campaignId, live, editable = false }: RecipientListProps) {
   const [filter, setFilter] = useState(ALL);
   const status = filter === ALL ? undefined : (filter as RecipientStatus);
   const recipients = useRecipients(campaignId, status, live);
+  const remove = useRemoveRecipient(campaignId);
   const items = recipients.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
     <div className="space-y-4">
-      <Select value={filter} onValueChange={setFilter}>
-        <SelectTrigger aria-label="Filter recipients" className="h-11 w-full rounded-xl border-slate-200 bg-white sm:w-56">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent className="rounded-xl">
-          <SelectItem value={ALL}>Everyone</SelectItem>
-          {FILTERS.map((value) => (
-            <SelectItem key={value} value={value}>
-              {recipientStatuses[value].label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      {!editable && (
+        <Select value={filter} onValueChange={setFilter}>
+          <SelectTrigger aria-label="Filter recipients" className="h-11 w-full rounded-xl border-slate-200 bg-white sm:w-56">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="rounded-xl">
+            <SelectItem value={ALL}>Everyone</SelectItem>
+            {FILTERS.map((value) => (
+              <SelectItem key={value} value={value}>
+                {recipientStatuses[value].label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+
+      {remove.isError && <ErrorNote message={recipientErrorMessage(remove.error)} />}
 
       {recipients.isPending ? (
         <div aria-label="Loading recipients" className="animate-pulse space-y-2">
@@ -75,6 +87,18 @@ export function RecipientList({ campaignId, live }: { campaignId: string; live: 
                   <RecipientStatusBadge status={recipient.status} />
                   {when && <span className="hidden text-xs text-slate-400 sm:block">{formatDateTime(when)}</span>}
                 </div>
+                {editable && (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Remove ${recipient.email}`}
+                    disabled={remove.isPending}
+                    onClick={() => remove.mutate(recipient.id)}
+                    className="h-9 w-9 shrink-0 rounded-xl text-slate-500 hover:bg-red-50 hover:text-ecx-red"
+                  >
+                    {remove.isPending && remove.variables === recipient.id ? <Loader2 className="animate-spin" /> : <Trash2 />}
+                  </Button>
+                )}
               </li>
             );
           })}

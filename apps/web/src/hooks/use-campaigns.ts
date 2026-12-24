@@ -81,15 +81,26 @@ function useInvalidateCampaign(id: string) {
     ]);
 }
 
+export type UploadMode = "append" | "replace";
+
 export function useUploadRecipients(id: string) {
   const invalidate = useInvalidateCampaign(id);
   return useMutation({
-    mutationFn: (file: File) => {
+    mutationFn: ({ file, mode }: { file: File; mode: UploadMode }) => {
       const body = new FormData();
       body.append("file", file);
-      return api.post<UploadReport>(`/campaigns/${id}/recipients/upload`, body);
+      const query = mode === "replace" ? "?mode=replace" : "";
+      return api.post<UploadReport>(`/campaigns/${id}/recipients/upload${query}`, body);
     },
-    onSuccess: invalidate,
+    onSettled: invalidate,
+  });
+}
+
+export function useRemoveRecipient(id: string) {
+  const invalidate = useInvalidateCampaign(id);
+  return useMutation({
+    mutationFn: (recipientId: string) => api.delete<void>(`/campaigns/${id}/recipients/${recipientId}`),
+    onSettled: invalidate,
   });
 }
 
