@@ -1,14 +1,21 @@
 import { useRef, useState, type DragEvent } from "react";
 import { Download, FileSpreadsheet, Loader2, UploadCloud, X } from "lucide-react";
 import { ErrorNote } from "@/components/error-note";
+import { FilterPills, type FilterOption } from "@/components/filter-pills";
 import { Button } from "@/components/ui/button";
 import { UploadReportView } from "@/components/campaign/upload-report";
-import { useUploadRecipients } from "@/hooks/use-campaigns";
+import { useUploadRecipients, type UploadMode } from "@/hooks/use-campaigns";
 import { useTemplatePreview, useTemplates } from "@/hooks/use-templates";
-import { getErrorMessage } from "@/lib/api";
+import { ApiError, getErrorReason } from "@/lib/api";
 import { formatFileSize } from "@/lib/format";
+import { recipientErrorMessage } from "@/lib/recipient-errors";
 import { cn } from "@/lib/utils";
-import type { Campaign } from "@/types/api";
+import type { Campaign, UploadReport } from "@/types/api";
+
+const MODES: FilterOption<UploadMode>[] = [
+  { value: "append", label: "Add to the list" },
+  { value: "replace", label: "Replace the list" },
+];
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const ACCEPTED = [".csv", ".xlsx"];
@@ -36,6 +43,12 @@ function sampleCsv(columns: string[], sampleData: Record<string, unknown> = {}):
   return [header, ...rows].map((row) => row.map(csvCell).join(",")).join("\n") + "\n";
 }
 
+function rejectedRows(error: unknown): Omit<UploadReport, "uploadId"> | undefined {
+  if (!(error instanceof ApiError) || getErrorReason(error) !== "REPLACE_EMPTY") return undefined;
+  const report = error.details as Partial<UploadReport>;
+  return Array.isArray(report.rowIssues) ? (report as Omit<UploadReport, "uploadId">) : undefined;
+}
+
 function downloadSample(csv: string) {
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   const link = document.createElement("a");
@@ -50,12 +63,15 @@ export function UploadPanel({ campaign }: { campaign: Campaign }) {
   const [file, setFile] = useState<File>();
   const [fileError, setFileError] = useState<string>();
   const [dragging, setDragging] = useState(false);
+  const [mode, setMode] = useState<UploadMode>("append");
   const upload = useUploadRecipients(campaign.id);
   const templates = useTemplates(campaign.trackId);
   const template = templates.data?.find((item) => item.latestVersion?.id === campaign.templateVersionId);
   const columns = template?.latestVersion?.requiredVariables ?? [];
   const preview = useTemplatePreview(columns.length > 0 ? template?.id : undefined, campaign.trackId);
   const hasRecipients = campaign.totalRecipients > 0;
+  const replacing = hasRecipients && mode === "replace";
+  const rejected = rejectedRows(upload.error);
 
   function choose(next: File | undefined) {
     upload.reset();
@@ -77,12 +93,40 @@ export function UploadPanel({ campaign }: { campaign: Campaign }) {
 
   function submit() {
     if (!file || fileError) return;
-    upload.mutate(file, { onSuccess: clear });
+    upload.mutate(
+      { file, mode: replacing ? "replace" : "append" },
+      {
+        onSuccess: () => {
+          clear();
+          setMode("append");
+        },
+      },
+    );
   }
 
   return (
     <div className="space-y-4">
       {upload.data && <UploadReportView report={upload.data} />}
+
+      {hasRecipients && (
+        <div className="space-y-2">
+          <FilterPills
+            label="What to do with the file"
+            options={MODES}
+            value={mode}
+            onChange={(value) => {
+              upload.reset();
+              setMode(value);
+            }}
+          />
+          {replacing && (
+            <p className="text-sm text-amber-700">
+              Everyone on the current list is removed and replaced with the people in this file. If the file has no valid rows, the old list
+              stays.
+            </p>
+          )}
+        </div>
+      )}
 
       <label
         onDragOver={(event) => {
@@ -130,7 +174,8 @@ export function UploadPanel({ campaign }: { campaign: Campaign }) {
       )}
 
       {fileError && <ErrorNote message={fileError} />}
-      {upload.isError && <ErrorNote message={getErrorMessage(upload.error)} />}
+      {upload.isError && <ErrorNote message={recipientErrorMessage(upload.error)} />}
+      {rejected && <UploadReportView report={rejected} />}
 
       <div className="flex flex-col-reverse gap-3 sm:flex-row sm:items-center sm:justify-between">
         <button type="button" onClick={() => downloadSample(sampleCsv(columns, preview.data?.sampleData))} className="inline-flex items-center justify-center gap-1.5 text-sm font-medium text-slate-500 hover:text-primary">
@@ -144,13 +189,13 @@ export function UploadPanel({ campaign }: { campaign: Campaign }) {
           className="h-11 rounded-xl px-5"
         >
           {upload.isPending ? <Loader2 className="animate-spin" /> : <UploadCloud />}
-          {upload.isPending ? "Checking your list…" : hasRecipients ? "Add these recipients" : "Upload recipients"}
+          {upload.isPending ? "Checking your list…" : replacing ? "Replace the list" : hasRecipients ? "Add these recipients" : "Upload recipients"}
         </Button>
       </div>
       <div className="space-y-2 text-xs text-slate-500">
         <p>
-          Your sheet needs an <Column name="email" /> column. A <Column name="full_name" /> column is optional. Uploading again adds to the list and
-          skips duplicates.
+          Your sheet needs an <Column name="email" /> column. A <Column name="full_name" /> column is optional. Adding to the list skips anyone already
+          on it.
         </p>
         {columns.length > 0 && (
           <p>
