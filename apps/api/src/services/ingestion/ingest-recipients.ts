@@ -19,13 +19,31 @@ export type IngestionMode = 'append' | 'replace';
 
 export type IngestionErrorCode = 'NOT_FOUND' | 'NOT_DRAFT' | 'REPLACE_EMPTY';
 
+export interface IngestionErrorDetails {
+  rowIssues: RowIssue[];
+  rowIssuesTruncated: boolean;
+  counts: {
+    rowsTotal: number;
+    rowsValid: number;
+    rowsInvalid: number;
+    rowsDuplicate: number;
+    rowsSuppressed: number;
+  };
+}
+
 export class IngestionError extends Error {
   readonly code: IngestionErrorCode;
+  readonly details?: IngestionErrorDetails;
 
-  constructor(code: IngestionErrorCode, message: string) {
+  constructor(
+    code: IngestionErrorCode,
+    message: string,
+    details?: IngestionErrorDetails,
+  ) {
     super(message);
     this.name = 'IngestionError';
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -284,14 +302,25 @@ export async function ingestCampaignRecipients(
 
       const rowsValid = insertedEmails.size;
       const rowsTotal = parsed.totalRowsRead;
+      const { rowIssues, rowIssuesTruncated } = finalizeIssues(issues);
+
       if (mode === 'replace' && rowsValid === 0) {
         throw new IngestionError(
           'REPLACE_EMPTY',
           `Replace upload for campaign ${input.campaignId} produced 0 valid recipients; existing recipients preserved`,
+          {
+            rowIssues,
+            rowIssuesTruncated,
+            counts: {
+              rowsTotal,
+              rowsValid,
+              rowsInvalid,
+              rowsDuplicate,
+              rowsSuppressed,
+            },
+          },
         );
       }
-
-      const { rowIssues, rowIssuesTruncated } = finalizeIssues(issues);
 
       if (rowsValid > 0) {
         await tx
