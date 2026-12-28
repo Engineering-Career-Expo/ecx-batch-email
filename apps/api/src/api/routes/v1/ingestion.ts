@@ -156,6 +156,9 @@ function toPublicError(err: unknown): unknown {
     case "REPLACE_EMPTY":
       return new ValidationError("The file has no valid recipients, so the existing list was kept.", {
         reason: err.code,
+        ...err.details?.counts,
+        rowIssues: err.details?.rowIssues,
+        rowIssuesTruncated: err.details?.rowIssuesTruncated,
       });
   }
 }
